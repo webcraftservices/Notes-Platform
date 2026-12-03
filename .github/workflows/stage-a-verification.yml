@@ -409,8 +409,9 @@ jobs:
           exit_code=$(docker wait "$w1_cid")
           echo "Worker container SIGTERM exit code: $exit_code"
           test "$exit_code" = "0"
-          docker logs "$w1_cid" | grep -q '"event":"shutdown_started"'
-          docker logs "$w1_cid" | grep -q '"event":"shutdown_complete"'
+          w1_logs=$(docker logs "$w1_cid")
+          [[ "$w1_logs" == *'"event":"shutdown_started"'* ]]
+          [[ "$w1_logs" == *'"event":"shutdown_complete"'* ]]
 
           echo "=== Verify Linux SIGTERM graceful web shutdown ==="
           web_cid=$(docker compose ps -q web | head -n 1)
