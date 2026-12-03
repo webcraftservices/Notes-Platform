@@ -83,29 +83,29 @@ const nextConfig = {
   reactStrictMode: true,
   experimental: {
     serverActions: { bodySizeLimit: "2mb" },
-    instrumentationHook: true,
-    serverComponentsExternalPackages: [
-      "bullmq",
-      "ioredis",
-      "pdfjs-dist",
-      "@gutenye/ocr-common",
-      "@gutenye/ocr-models",
-      "onnxruntime-node",
-      "@napi-rs/canvas",
-      "sharp",
-      "exceljs",
-    ],
-    outputFileTracingIncludes: {
-      "/**": [
-        "./node_modules/pdfjs-dist/package.json",
-        "./node_modules/pdfjs-dist/legacy/build/**/*",
-        "./node_modules/pdfjs-dist/standard_fonts/**/*",
-        "./node_modules/@gutenye/ocr-models/assets/**/*",
-        "./node_modules/async-function/**/*",
-        "./node_modules/generator-function/**/*",
-      ],
-    },
   },
+  serverExternalPackages: [
+    "bullmq",
+    "ioredis",
+    "pdfjs-dist",
+    "@gutenye/ocr-common",
+    "@gutenye/ocr-models",
+    "onnxruntime-node",
+    "@napi-rs/canvas",
+    "sharp",
+    "exceljs",
+  ],
+  outputFileTracingIncludes: {
+    "/**": [
+      "./node_modules/pdfjs-dist/package.json",
+      "./node_modules/pdfjs-dist/legacy/build/**/*",
+      "./node_modules/pdfjs-dist/standard_fonts/**/*",
+      "./node_modules/@gutenye/ocr-models/assets/**/*",
+      "./node_modules/async-function/**/*",
+      "./node_modules/generator-function/**/*",
+    ],
+  },
+  turbopack: {},
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "lh3.googleusercontent.com" }, // Google profile photos

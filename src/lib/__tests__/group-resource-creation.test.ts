@@ -477,7 +477,7 @@ describe("Group Resource Creation Serialization (Phase 10C.1D.2)", () => {
       // 2. Start deletion with owner user
       access.getSessionUser.mockImplementation(async () => ownerUser);
       const deletionReq = new Request(`https://example.test/api/groups/${groupActiveId}`, { method: "DELETE" });
-      const deletionPromise = deleteGroup(deletionReq, { params: { groupId: groupActiveId } });
+      const deletionPromise = deleteGroup(deletionReq, { params: Promise.resolve({ groupId: groupActiveId }) });
 
       const [creationRes, deletionRes] = await Promise.all([creationPromise, deletionPromise]);
 
@@ -560,7 +560,7 @@ describe("Group Resource Creation Serialization (Phase 10C.1D.2)", () => {
       // 1. Start deletion with owner
       access.getSessionUser.mockImplementation(async () => ownerUser);
       const deletionReq = new Request(`https://example.test/api/groups/${groupActiveId}`, { method: "DELETE" });
-      const deletionPromise = deleteGroup(deletionReq, { params: { groupId: groupActiveId } });
+      const deletionPromise = deleteGroup(deletionReq, { params: Promise.resolve({ groupId: groupActiveId }) });
 
       // Wait a tick so deletion enters transaction and acquires FOR UPDATE
       await new Promise((r) => setTimeout(r, 10));

@@ -34,7 +34,8 @@ async function revalidateGroupChapterAccessInTx(
   }
 }
 
-export async function GET(_req: Request, { params }: { params: { chapterId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ chapterId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -48,7 +49,8 @@ export async function GET(_req: Request, { params }: { params: { chapterId: stri
   }
 }
 
-export async function PATCH(req: Request, { params }: { params: { chapterId: string } }) {
+export async function PATCH(req: Request, props: { params: Promise<{ chapterId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -95,7 +97,8 @@ export async function PATCH(req: Request, { params }: { params: { chapterId: str
   }
 }
 
-export async function DELETE(_req: Request, { params }: { params: { chapterId: string } }) {
+export async function DELETE(_req: Request, props: { params: Promise<{ chapterId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

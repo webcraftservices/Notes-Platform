@@ -10,11 +10,12 @@ import type { TranscribableMaterial } from "@/components/topics/topic-transcript
 import { isSpreadsheetMimeType } from "@/lib/mime";
 import { buildNoteEligibleMaterials } from "@/lib/note-eligible-material";
 
-export default async function TopicDetailPage({
-  params,
-}: {
-  params: { subjectId: string; chapterId: string; topicId: string };
-}) {
+export default async function TopicDetailPage(
+  props: {
+    params: Promise<{ subjectId: string; chapterId: string; topicId: string }>;
+  }
+) {
+  const params = await props.params;
   const user = await requireUser();
   const topic = await requireTopic(params.topicId, user.id);
 

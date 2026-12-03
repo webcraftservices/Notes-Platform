@@ -27,7 +27,7 @@ describe("GET /api/topics/[topicId]/note resilience", () => {
   it("returns UNAUTHORIZED 401 if user session is absent", async () => {
     accessMocks.getSessionUser.mockResolvedValueOnce(null);
 
-    const res = await GET(new Request("http://localhost"), { params: { topicId: "top-1" } });
+    const res = await GET(new Request("http://localhost"), { params: Promise.resolve({ topicId: "top-1" }) });
     expect(res.status).toBe(401);
   });
 
@@ -35,7 +35,7 @@ describe("GET /api/topics/[topicId]/note resilience", () => {
     accessMocks.getSessionUser.mockResolvedValueOnce({ id: "user-1" });
     accessMocks.getAccessibleTopic.mockResolvedValueOnce(null);
 
-    const res = await GET(new Request("http://localhost"), { params: { topicId: "top-missing" } });
+    const res = await GET(new Request("http://localhost"), { params: Promise.resolve({ topicId: "top-missing" }) });
     expect(res.status).toBe(404);
   });
 
@@ -44,7 +44,7 @@ describe("GET /api/topics/[topicId]/note resilience", () => {
     accessMocks.getAccessibleTopic.mockResolvedValueOnce({ id: "top-1", name: "Topic 1" });
     noteMocks.getOrCreateTopicNote.mockRejectedValueOnce(new accessMocks.NotAuthorizedError());
 
-    const res = await GET(new Request("http://localhost"), { params: { topicId: "top-1" } });
+    const res = await GET(new Request("http://localhost"), { params: Promise.resolve({ topicId: "top-1" }) });
     expect(res.status).toBe(403);
   });
 
@@ -59,7 +59,7 @@ describe("GET /api/topics/[topicId]/note resilience", () => {
     };
     noteMocks.getOrCreateTopicNote.mockResolvedValueOnce(mockNote);
 
-    const res = await GET(new Request("http://localhost"), { params: { topicId: "top-1" } });
+    const res = await GET(new Request("http://localhost"), { params: Promise.resolve({ topicId: "top-1" }) });
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toEqual({ note: mockNote });

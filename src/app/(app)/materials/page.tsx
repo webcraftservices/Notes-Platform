@@ -13,11 +13,12 @@ import { getStorageUsage } from "@/lib/storage-usage";
 import { formatBytes } from "@/lib/material-style";
 import type { Prisma } from "@prisma/client";
 
-export default async function MaterialsPage({
-  searchParams,
-}: {
-  searchParams: { scope?: string; q?: string };
-}) {
+export default async function MaterialsPage(
+  props: {
+    searchParams: Promise<{ scope?: string; q?: string }>;
+  }
+) {
+  const searchParams = await props.searchParams;
   const user = await requireUser();
   const workspace = await getPrimaryWorkspace(user.id);
   const scope = searchParams.scope === "unorganized" || searchParams.scope === "archived" ? searchParams.scope : "all";

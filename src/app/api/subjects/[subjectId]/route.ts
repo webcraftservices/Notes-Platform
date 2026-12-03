@@ -38,7 +38,8 @@ async function revalidateGroupSubjectAdminInTx(
   }
 }
 
-export async function GET(_req: Request, { params }: { params: { subjectId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ subjectId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -52,7 +53,8 @@ export async function GET(_req: Request, { params }: { params: { subjectId: stri
   }
 }
 
-export async function PATCH(req: Request, { params }: { params: { subjectId: string } }) {
+export async function PATCH(req: Request, props: { params: Promise<{ subjectId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -136,7 +138,8 @@ export async function PATCH(req: Request, { params }: { params: { subjectId: str
   }
 }
 
-export async function DELETE(_req: Request, { params }: { params: { subjectId: string } }) {
+export async function DELETE(_req: Request, props: { params: Promise<{ subjectId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

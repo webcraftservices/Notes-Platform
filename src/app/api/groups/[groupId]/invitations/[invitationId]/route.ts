@@ -27,8 +27,9 @@ import { canManageInvitation } from "@/lib/invitation-status";
  */
 export async function DELETE(
   req: Request,
-  { params }: { params: { groupId: string; invitationId: string } },
+  props: { params: Promise<{ groupId: string; invitationId: string }> }
 ) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

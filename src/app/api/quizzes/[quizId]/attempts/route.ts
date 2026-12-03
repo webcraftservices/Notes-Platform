@@ -17,7 +17,8 @@ import { zodError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response
  * way for the request body to attribute an attempt to anyone else, and
  * nothing here ever reads another user's `QuizAttempt` rows.
  */
-export async function POST(req: Request, { params }: { params: { quizId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ quizId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

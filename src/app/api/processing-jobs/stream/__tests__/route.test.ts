@@ -87,7 +87,7 @@ describe("GET /api/processing-jobs/stream & /api/processing-jobs/[jobId]/stream 
       new Request("https://example.test/api/processing-jobs/job-done/stream", {
         headers: { "Last-Event-ID": "100-1" },
       }),
-      { params: { jobId: "job-done" } }
+      { params: Promise.resolve({ jobId: "job-done" }) }
     );
 
     expect(res.status).toBe(200);
@@ -472,7 +472,7 @@ describe("GET /api/processing-jobs/stream & /api/processing-jobs/[jobId]/stream 
     );
     const pollForbidden = await GET_JOB_POLL(
       new Request("https://example.test/api/processing-jobs/job-revoked-mat"),
-      { params: { jobId: "job-revoked-mat" } }
+      { params: Promise.resolve({ jobId: "job-revoked-mat" }) }
     );
     expect(pollForbidden.status).toBe(403);
   });

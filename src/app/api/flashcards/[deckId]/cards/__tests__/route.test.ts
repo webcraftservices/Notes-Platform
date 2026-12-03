@@ -48,7 +48,7 @@ describe("Flashcard Card CRUD API (/api/flashcards/[deckId]/cards)", () => {
       body: JSON.stringify({ front: "Front text", back: "Back text" }),
     });
 
-    const res = await POST(req, { params: { deckId: "deck-1" } });
+    const res = await POST(req, { params: Promise.resolve({ deckId: "deck-1" }) });
     expect(res.status).toBe(201);
     const json = await res.json();
     expect(json.card).toMatchObject({
@@ -75,7 +75,7 @@ describe("Flashcard Card CRUD API (/api/flashcards/[deckId]/cards)", () => {
       body: JSON.stringify({ front: "Updated Front", back: "Updated Back" }),
     });
 
-    const res = await PATCH(req, { params: { deckId: "deck-1", cardId: "card-1" } });
+    const res = await PATCH(req, { params: Promise.resolve({ deckId: "deck-1", cardId: "card-1" }) });
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.card.front).toBe("Updated Front");
@@ -90,7 +90,7 @@ describe("Flashcard Card CRUD API (/api/flashcards/[deckId]/cards)", () => {
       body: JSON.stringify({ front: "Attempt" }),
     });
 
-    const res = await PATCH(req, { params: { deckId: "deck-1", cardId: "other-deck-card" } });
+    const res = await PATCH(req, { params: Promise.resolve({ deckId: "deck-1", cardId: "other-deck-card" }) });
     expect(res.status).toBe(404);
     expect(db.flashcard.update).not.toHaveBeenCalled();
   });
@@ -103,7 +103,7 @@ describe("Flashcard Card CRUD API (/api/flashcards/[deckId]/cards)", () => {
       method: "DELETE",
     });
 
-    const res = await DELETE(req, { params: { deckId: "deck-1", cardId: "card-1" } });
+    const res = await DELETE(req, { params: Promise.resolve({ deckId: "deck-1", cardId: "card-1" }) });
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json).toEqual({ deleted: true, id: "card-1" });

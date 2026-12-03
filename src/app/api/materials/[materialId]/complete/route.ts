@@ -253,7 +253,8 @@ async function settleUpload(
   return { material, won: count === 1 };
 }
 
-export async function POST(_req: Request, { params }: { params: { materialId: string } }) {
+export async function POST(_req: Request, props: { params: Promise<{ materialId: string }> }) {
+  const params = await props.params;
   const perf = createPhaseTimer("materials.complete");
   const user = await perf.measure("auth", () => getSessionUser());
   if (!user) return UNAUTHORIZED();

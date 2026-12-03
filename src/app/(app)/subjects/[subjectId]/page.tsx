@@ -7,7 +7,8 @@ import { Breadcrumbs } from "@/components/shell/breadcrumbs";
 import { CreateChapterDialog } from "@/components/chapters/create-chapter-dialog";
 import { SubjectTabs } from "@/components/subjects/subject-tabs";
 
-export default async function SubjectDetailPage({ params }: { params: { subjectId: string } }) {
+export default async function SubjectDetailPage(props: { params: Promise<{ subjectId: string }> }) {
+  const params = await props.params;
   const user = await requireUser();
   const subject = await requireSubject(params.subjectId, user.id);
 

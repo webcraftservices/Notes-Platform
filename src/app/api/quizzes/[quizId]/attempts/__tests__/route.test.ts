@@ -77,7 +77,7 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   it("rejects with 401 when there is no authenticated user", async () => {
     access.getSessionUser.mockResolvedValue(null);
 
-    const res = await POST(makeRequest({ answers: {} }), { params: { quizId: "quiz-1" } });
+    const res = await POST(makeRequest({ answers: {} }), { params: Promise.resolve({ quizId: "quiz-1" }) });
 
     expect(res.status).toBe(401);
     expect(access.getAccessibleQuiz).not.toHaveBeenCalled();
@@ -86,7 +86,7 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   it("returns 404 when the quiz doesn't exist", async () => {
     access.getAccessibleQuiz.mockResolvedValue(null);
 
-    const res = await POST(makeRequest({ answers: {} }), { params: { quizId: "quiz-1" } });
+    const res = await POST(makeRequest({ answers: {} }), { params: Promise.resolve({ quizId: "quiz-1" }) });
 
     expect(res.status).toBe(404);
   });
@@ -94,14 +94,14 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   it("returns 403 when the quiz exists but the user isn't authorized for it", async () => {
     access.getAccessibleQuiz.mockRejectedValue(new access.NotAuthorizedError());
 
-    const res = await POST(makeRequest({ answers: {} }), { params: { quizId: "quiz-1" } });
+    const res = await POST(makeRequest({ answers: {} }), { params: Promise.resolve({ quizId: "quiz-1" }) });
 
     expect(res.status).toBe(403);
   });
 
   it("rejects a malformed body (wrong answer value type) with a 400", async () => {
     const res = await POST(makeRequest({ answers: { "q-mcq": { nested: "object" } } }), {
-      params: { quizId: "quiz-1" },
+      params: Promise.resolve({ quizId: "quiz-1" }),
     });
 
     expect(res.status).toBe(400);
@@ -111,7 +111,7 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   it("scores a fully correct mixed submission as 100% and persists the attempt for the current user", async () => {
     const res = await POST(
       makeRequest({ answers: { "q-mcq": "a", "q-tf": true, "q-sa": "Thermal equilibrium is transitive" } }),
-      { params: { quizId: "quiz-1" } }
+      { params: Promise.resolve({ quizId: "quiz-1" }) }
     );
     const json = await res.json();
 
@@ -125,27 +125,27 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   });
 
   it("scores MCQ correctly for both correct and incorrect submissions", async () => {
-    const wrongRes = await POST(makeRequest({ answers: { "q-mcq": "b" } }), { params: { quizId: "quiz-1" } });
+    const wrongRes = await POST(makeRequest({ answers: { "q-mcq": "b" } }), { params: Promise.resolve({ quizId: "quiz-1" }) });
     const wrongJson = await wrongRes.json();
     expect(wrongJson.results.find((r: { questionId: string }) => r.questionId === "q-mcq").correct).toBe(false);
   });
 
   it("scores TRUE_FALSE correctly", async () => {
-    const res = await POST(makeRequest({ answers: { "q-tf": false } }), { params: { quizId: "quiz-1" } });
+    const res = await POST(makeRequest({ answers: { "q-tf": false } }), { params: Promise.resolve({ quizId: "quiz-1" }) });
     const json = await res.json();
     expect(json.results.find((r: { questionId: string }) => r.questionId === "q-tf").correct).toBe(false);
   });
 
   it("scores SHORT_ANSWER with normalized case-insensitive matching", async () => {
     const res = await POST(makeRequest({ answers: { "q-sa": "  THERMAL equilibrium IS transitive  " } }), {
-      params: { quizId: "quiz-1" },
+      params: Promise.resolve({ quizId: "quiz-1" }),
     });
     const json = await res.json();
     expect(json.results.find((r: { questionId: string }) => r.questionId === "q-sa").correct).toBe(true);
   });
 
   it("safely handles a type-mismatched answer (boolean submitted for MCQ) as incorrect, not a crash", async () => {
-    const res = await POST(makeRequest({ answers: { "q-mcq": true } }), { params: { quizId: "quiz-1" } });
+    const res = await POST(makeRequest({ answers: { "q-mcq": true } }), { params: Promise.resolve({ quizId: "quiz-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(200);
@@ -155,7 +155,7 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   it("ignores a submitted answer for a question id that doesn't belong to this quiz", async () => {
     const res = await POST(
       makeRequest({ answers: { "q-mcq": "a", "some-other-quiz-question-id": "a" } }),
-      { params: { quizId: "quiz-1" } }
+      { params: Promise.resolve({ quizId: "quiz-1" }) }
     );
     const json = await res.json();
 
@@ -173,7 +173,7 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
     // doesn't even accept them — so a client attempting to send one has no effect.
     const res = await POST(
       makeRequest({ answers: { "q-mcq": "a", "q-tf": true, "q-sa": "Thermal equilibrium is transitive" }, score: 0, correct: false }),
-      { params: { quizId: "quiz-1" } }
+      { params: Promise.resolve({ quizId: "quiz-1" }) }
     );
     const json = await res.json();
 
@@ -181,7 +181,7 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   });
 
   it("reveals correctAnswer, explanation, and sources in the post-submission result", async () => {
-    const res = await POST(makeRequest({ answers: { "q-mcq": "a" } }), { params: { quizId: "quiz-1" } });
+    const res = await POST(makeRequest({ answers: { "q-mcq": "a" } }), { params: Promise.resolve({ quizId: "quiz-1" }) });
     const json = await res.json();
 
     const mcqResult = json.results.find((r: { questionId: string }) => r.questionId === "q-mcq");
@@ -191,7 +191,7 @@ describe("POST /api/quizzes/[quizId]/attempts", () => {
   });
 
   it("always creates the QuizAttempt for the authenticated session user, never a client-supplied id", async () => {
-    await POST(makeRequest({ answers: { "q-mcq": "a" } }), { params: { quizId: "quiz-1" } });
+    await POST(makeRequest({ answers: { "q-mcq": "a" } }), { params: Promise.resolve({ quizId: "quiz-1" }) });
 
     expect(db.quizAttempt.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ userId: "user-1" }) })

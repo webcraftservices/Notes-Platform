@@ -21,7 +21,8 @@ import { createNotification } from "@/lib/notifications";
  * `/api/invitations/[token]/accept` via their own notification `link`,
  * not by an admin copying a token out of this list).
  */
-export async function GET(_req: Request, { params }: { params: { groupId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -75,7 +76,8 @@ export async function GET(_req: Request, { params }: { params: { groupId: string
  * (whichever is accepted first wins; the other remains PENDING but is
  * harmless — accepting it would just re-run the "already a member" path).
  */
-export async function POST(req: Request, { params }: { params: { groupId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

@@ -135,7 +135,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
       body: JSON.stringify({ name: "Chapter 1" }),
     });
 
-    const res = await createChapter(req, { params: { subjectId: "subj-1" } });
+    const res = await createChapter(req, { params: Promise.resolve({ subjectId: "subj-1" }) });
     expect(res.status).toBe(403);
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     const sqlCall = tx.$queryRaw.mock.calls[0]![0];
@@ -165,7 +165,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
       body: JSON.stringify({ name: "Topic 3" }),
     });
 
-    const res = await createTopic(req, { params: { chapterId: "chap-1" } });
+    const res = await createTopic(req, { params: Promise.resolve({ chapterId: "chap-1" }) });
     expect(res.status).toBe(201);
     expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
     expect(tx.topic.create).toHaveBeenCalledWith({
@@ -192,7 +192,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
       body: JSON.stringify({ email: "invitee@example.com", role: "MEMBER" }),
     });
 
-    const res = await createInvitation(req, { params: { groupId: "grp-1" } });
+    const res = await createInvitation(req, { params: Promise.resolve({ groupId: "grp-1" }) });
     expect(res.status).toBe(403);
     expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
     expect(tx.groupInvitation.create).not.toHaveBeenCalled();
@@ -234,7 +234,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
     const reqA = new Request("https://example.test/api/groups/grp-1/invitations/inv-1", {
       method: "DELETE",
     });
-    const resA = await cancelInvitation(reqA, { params: { groupId: "grp-1", invitationId: "inv-1" } });
+    const resA = await cancelInvitation(reqA, { params: Promise.resolve({ groupId: "grp-1", invitationId: "inv-1" }) });
     expect(resA.status).toBe(403);
     expect(tx.groupInvitation.update).not.toHaveBeenCalled();
 
@@ -245,7 +245,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
     const reqB = new Request("https://example.test/api/groups/grp-1/invitations/inv-1", {
       method: "DELETE",
     });
-    const resB = await cancelInvitation(reqB, { params: { groupId: "grp-1", invitationId: "inv-1" } });
+    const resB = await cancelInvitation(reqB, { params: Promise.resolve({ groupId: "grp-1", invitationId: "inv-1" }) });
     expect(resB.status).toBe(409);
     expect(tx.groupInvitation.update).not.toHaveBeenCalled();
   });
@@ -287,14 +287,14 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
     const req = new Request("https://example.test/api/groups/grp-1/invitations/inv-1/resend", {
       method: "POST",
     });
-    const res = await resendInvitation(req, { params: { groupId: "grp-1", invitationId: "inv-1" } });
+    const res = await resendInvitation(req, { params: Promise.resolve({ groupId: "grp-1", invitationId: "inv-1" }) });
     expect(res.status).toBe(403);
     expect(tx.groupInvitation.update).not.toHaveBeenCalled();
 
     // Case B: Actor is ADMIN, but invitation was concurrently cancelled inside transaction
     actorRole = "ADMIN";
     invStatus = "CANCELLED";
-    const res2 = await resendInvitation(req, { params: { groupId: "grp-1", invitationId: "inv-1" } });
+    const res2 = await resendInvitation(req, { params: Promise.resolve({ groupId: "grp-1", invitationId: "inv-1" }) });
     expect(res2.status).toBe(409);
     expect(tx.groupInvitation.update).not.toHaveBeenCalled();
   });
@@ -320,7 +320,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
       body: JSON.stringify({ role: "MEMBER" }),
     });
     const patchRes = await updateMemberRole(patchReq, {
-      params: { groupId: "grp-1", userId: "user-2" },
+      params: Promise.resolve({ groupId: "grp-1", userId: "user-2" }),
     });
     expect(patchRes.status).toBe(403);
     expect(tx.groupMember.update).not.toHaveBeenCalled();
@@ -329,7 +329,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
       method: "DELETE",
     });
     const deleteOtherRes = await removeMember(deleteOtherReq, {
-      params: { groupId: "grp-1", userId: "user-2" },
+      params: Promise.resolve({ groupId: "grp-1", userId: "user-2" }),
     });
     expect(deleteOtherRes.status).toBe(403);
     expect(tx.groupMember.delete).not.toHaveBeenCalled();
@@ -362,7 +362,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Renamed" }),
       }),
-      { params: { groupId: "grp-1" } }
+      { params: Promise.resolve({ groupId: "grp-1" }) }
     );
     expect(grpRes.status).toBe(403);
     expect(tx.group.update).not.toHaveBeenCalled();
@@ -373,7 +373,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: "Renamed Subject" }),
       }),
-      { params: { subjectId: "subj-1" } }
+      { params: Promise.resolve({ subjectId: "subj-1" }) }
     );
     expect(subjRes.status).toBe(403);
     expect(tx.subject.update).not.toHaveBeenCalled();
@@ -384,7 +384,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: "Renamed Deck" }),
       }),
-      { params: { deckId: "deck-1" } }
+      { params: Promise.resolve({ deckId: "deck-1" }) }
     );
     expect(deckRes.status).toBe(403);
     expect(tx.flashcardDeck.update).not.toHaveBeenCalled();
@@ -395,7 +395,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ front: "Q", back: "A" }),
       }),
-      { params: { deckId: "deck-1" } }
+      { params: Promise.resolve({ deckId: "deck-1" }) }
     );
     expect(cardRes.status).toBe(403);
     expect(tx.flashcard.create).not.toHaveBeenCalled();
@@ -490,7 +490,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
 
     const resA = await completeMaterialUpload(
       new Request("https://example.test/api/materials/mat-del-1/complete", { method: "POST" }),
-      { params: { materialId: "mat-del-1" } }
+      { params: Promise.resolve({ materialId: "mat-del-1" }) }
     );
     expect(resA.status).toBe(404);
     expect(s3.deleteObject).toHaveBeenCalledWith("materials/user-1/mat-del-1.pdf");
@@ -512,7 +512,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
 
     const resB = await completeMaterialUpload(
       new Request("https://example.test/api/materials/mat-del-2/complete", { method: "POST" }),
-      { params: { materialId: "mat-del-2" } }
+      { params: Promise.resolve({ materialId: "mat-del-2" }) }
     );
     expect(resB.status).toBe(404);
     expect(s3.deleteObject).toHaveBeenCalledWith("materials/user-1/mat-del-2.pdf");
@@ -597,7 +597,7 @@ describe("Nested Group Resource Creation, In-Transaction RBAC & Side-Effect Seri
 
     const res = await completeMaterialUpload(
       new Request("https://example.test/api/materials/mat-grp-mem-removed/complete", { method: "POST" }),
-      { params: { materialId: "mat-grp-mem-removed" } }
+      { params: Promise.resolve({ materialId: "mat-grp-mem-removed" }) }
     );
 
     expect(res.status).toBe(403);

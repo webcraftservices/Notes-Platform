@@ -28,8 +28,9 @@ interface SnapshotBlock {
  */
 export async function POST(
   _req: Request,
-  { params }: { params: { noteId: string; versionId: string } }
+  props: { params: Promise<{ noteId: string; versionId: string }> }
 ) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

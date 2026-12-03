@@ -19,7 +19,8 @@ import {
   hasProcessingJobQueueColumns,
 } from "@/lib/schema-compat";
 
-export async function GET(_req: Request, { params }: { params: { groupId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -40,7 +41,8 @@ export async function GET(_req: Request, { params }: { params: { groupId: string
 }
 
 /** Rename/edit a Group. Requires ADMIN or OWNER (spec §34) — MEMBER/VIEWER are rejected server-side. */
-export async function PATCH(req: Request, { params }: { params: { groupId: string } }) {
+export async function PATCH(req: Request, props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -116,7 +118,8 @@ export async function PATCH(req: Request, { params }: { params: { groupId: strin
  * 13. Record GROUP_DELETED activity event.
  * 14. Dispatch SYSTEM notification to remaining members (excluding deleting owner).
  */
-export async function DELETE(_req: Request, { params }: { params: { groupId: string } }) {
+export async function DELETE(_req: Request, props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

@@ -192,7 +192,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
         method: "PUT",
         body: bytes,
       }),
-      { params: { materialId: "mat-relay-1" } }
+      { params: Promise.resolve({ materialId: "mat-relay-1" }) }
     );
 
     expect(res.status).toBe(200);
@@ -209,7 +209,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
         method: "PUT",
         body: new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]),
       }),
-      { params: { materialId: "mat-relay-1" } }
+      { params: Promise.resolve({ materialId: "mat-relay-1" }) }
     );
     expect(spoofedRes.status).toBe(415);
 
@@ -220,7 +220,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
         method: "PUT",
         body: bytes,
       }),
-      { params: { materialId: "mat-relay-1" } }
+      { params: Promise.resolve({ materialId: "mat-relay-1" }) }
     );
     expect(localRes.status).toBe(400);
   });
@@ -237,7 +237,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
 
     const res = await abortUploadPost(
       new Request("https://example.test/api/materials/mat-abort-1/abort", { method: "POST" }),
-      { params: { materialId: "mat-abort-1" } }
+      { params: Promise.resolve({ materialId: "mat-abort-1" }) }
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ aborted: true });
@@ -255,7 +255,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
     });
     const readyRes = await abortUploadPost(
       new Request("https://example.test/api/materials/mat-ready-1/abort", { method: "POST" }),
-      { params: { materialId: "mat-ready-1" } }
+      { params: Promise.resolve({ materialId: "mat-ready-1" }) }
     );
     expect(readyRes.status).toBe(409);
   });
@@ -297,7 +297,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ durationSeconds: 37 }),
       }),
-      { params: { materialId: "mat-rec-1" } }
+      { params: Promise.resolve({ materialId: "mat-rec-1" }) }
     );
     expect(res.status).toBe(200);
     expect(dbMocks.material.updateMany).toHaveBeenCalledWith({
@@ -351,7 +351,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
 
     const res = await completeUploadPost(
       new Request("https://example.test/api/materials/mat-pdf-1/complete", { method: "POST" }),
-      { params: { materialId: "mat-pdf-1" } }
+      { params: Promise.resolve({ materialId: "mat-pdf-1" }) }
     );
 
     expect(res.status).toBe(200);
@@ -397,7 +397,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
 
     const res = await completeUploadPost(
       new Request("https://example.test/api/materials/mat-pdf-overquota/complete", { method: "POST" }),
-      { params: { materialId: "mat-pdf-overquota" } }
+      { params: Promise.resolve({ materialId: "mat-pdf-overquota" }) }
     );
 
     expect(res.status).toBe(413);
@@ -477,7 +477,7 @@ describe("Material upload, S3 R2 presigned checksums, relay fallback, abort, and
         method: "PUT",
         body: new Uint8Array([1, 2, 3]),
       }),
-      { params: { materialId: "mat-relay-deleted-topic" } }
+      { params: Promise.resolve({ materialId: "mat-relay-deleted-topic" }) }
     );
 
     expect(res.status).toBe(404);

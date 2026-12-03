@@ -9,7 +9,8 @@ import {
 import { createChapterSchema } from "@/lib/validation/hierarchy";
 import { zodError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
 
-export async function GET(_req: Request, { params }: { params: { subjectId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ subjectId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -28,7 +29,8 @@ export async function GET(_req: Request, { params }: { params: { subjectId: stri
   }
 }
 
-export async function POST(req: Request, { params }: { params: { subjectId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ subjectId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

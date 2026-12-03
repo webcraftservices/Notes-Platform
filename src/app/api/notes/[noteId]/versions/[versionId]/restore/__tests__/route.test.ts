@@ -40,29 +40,29 @@ describe("POST /api/notes/[noteId]/versions/[versionId]/restore", () => {
 
   it("returns 401 when user is not authenticated", async () => {
     access.getSessionUser.mockResolvedValue(null);
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(401);
   });
 
   it("returns 404 when note is not found", async () => {
     access.getAccessibleNote.mockResolvedValue(null);
-    const res = await POST(makeRequest(), { params: { noteId: "note-missing", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-missing", versionId: "ver-1" }) });
     expect(res.status).toBe(404);
   });
 
   it("returns 403 when NotAuthorizedError is thrown", async () => {
     access.getAccessibleNote.mockRejectedValue(new access.NotAuthorizedError("Forbidden"));
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(403);
   });
 
   it("returns 404 when target version does not exist or belongs to another note", async () => {
     db.noteVersion.findUnique.mockResolvedValue(null);
-    const res1 = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-missing" } });
+    const res1 = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-missing" }) });
     expect(res1.status).toBe(404);
 
     db.noteVersion.findUnique.mockResolvedValue({ id: "ver-other", noteId: "different-note", snapshot: [] });
-    const res2 = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-other" } });
+    const res2 = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-other" }) });
     expect(res2.status).toBe(404);
   });
 
@@ -72,7 +72,7 @@ describe("POST /api/notes/[noteId]/versions/[versionId]/restore", () => {
       noteId: "note-1",
       snapshot: { not: "an array" },
     });
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(422);
     expect((await res.json()).error).toContain("corrupted");
   });
@@ -104,7 +104,7 @@ describe("POST /api/notes/[noteId]/versions/[versionId]/restore", () => {
       .mockResolvedValueOnce([{ id: "curr-1" }]) // currentBlocks check
       .mockResolvedValueOnce(snapshotBlocks); // final blocks return
 
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.noteBlock.create).toHaveBeenCalledWith({
@@ -149,7 +149,7 @@ describe("POST /api/notes/[noteId]/versions/[versionId]/restore", () => {
       .mockResolvedValueOnce([{ id: "curr-1" }])
       .mockResolvedValueOnce(snapshotBlocks);
 
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.noteBlock.create).toHaveBeenCalledWith({
@@ -193,7 +193,7 @@ describe("POST /api/notes/[noteId]/versions/[versionId]/restore", () => {
       .mockResolvedValueOnce([]) // currentBlocks check
       .mockResolvedValueOnce(snapshotBlocks);
 
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.noteBlock.create).toHaveBeenCalledWith({
@@ -251,7 +251,7 @@ describe("POST /api/notes/[noteId]/versions/[versionId]/restore", () => {
       .mockResolvedValueOnce(currentBlocks)
       .mockResolvedValueOnce(snapshotBlocks);
 
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(200);
 
     // Verifies current blocks are snapshotted before replacement
@@ -295,7 +295,7 @@ describe("POST /api/notes/[noteId]/versions/[versionId]/restore", () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce(snapshotBlocks);
 
-    const res = await POST(makeRequest(), { params: { noteId: "note-1", versionId: "ver-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.note.update).toHaveBeenCalledWith({

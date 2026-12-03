@@ -18,10 +18,8 @@ import { UNAUTHORIZED, jsonError, zodError } from "@/lib/api-response";
  * GET  /api/notes/[noteId]/google-sync — inspects current Google Docs link & sync state
  * POST /api/notes/[noteId]/google-sync — exports Note to Google Docs or synchronizes changes
  */
-export async function GET(
-  _req: Request,
-  { params }: { params: { noteId: string } }
-) {
+export async function GET(_req: Request, props: { params: Promise<{ noteId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -40,10 +38,8 @@ export async function GET(
   }
 }
 
-export async function POST(
-  req: Request,
-  { params }: { params: { noteId: string } }
-) {
+export async function POST(req: Request, props: { params: Promise<{ noteId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

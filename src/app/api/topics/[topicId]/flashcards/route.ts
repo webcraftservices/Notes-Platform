@@ -30,7 +30,8 @@ import {
  * Phase 13 — Returns all flashcard decks for the Topic along with per-deck
  * and aggregate spaced-repetition statistics for the authenticated user.
  */
-export async function GET(_req: Request, { params }: { params: { topicId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ topicId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -78,7 +79,8 @@ const FLASHCARD_GENERATION_RATE_LIMIT = { limit: 5, windowSeconds: 60 };
  * right status codes) → quota check → the actual generation, which
  * re-resolves scope itself (see flashcard-generation.ts's doc comment).
  */
-export async function POST(req: Request, { params }: { params: { topicId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ topicId: string }> }) {
+  const params = await props.params;
   const requestId = getOrCreateRequestId(req);
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();

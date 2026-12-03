@@ -17,10 +17,8 @@ import { zodError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response
  * schema only accepts `{ read: boolean }` so there's nothing else in the
  * body to even attempt writing.
  */
-export async function PATCH(
-  req: Request,
-  { params }: { params: { notificationId: string } },
-) {
+export async function PATCH(req: Request, props: { params: Promise<{ notificationId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

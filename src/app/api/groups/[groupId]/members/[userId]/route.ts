@@ -29,8 +29,9 @@ import { createNotification, createNotifications, getGroupAdminUserIds } from "@
  */
 export async function PATCH(
   req: Request,
-  { params }: { params: { groupId: string; userId: string } }
+  props: { params: Promise<{ groupId: string; userId: string }> }
 ) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -145,8 +146,9 @@ export async function PATCH(
  */
 export async function DELETE(
   _req: Request,
-  { params }: { params: { groupId: string; userId: string } }
+  props: { params: Promise<{ groupId: string; userId: string }> }
 ) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

@@ -12,7 +12,7 @@ const BAR_COUNT = 24;
  */
 export function AudioLevelMeter({ analyser, active }: { analyser: AnalyserNode | null; active: boolean }) {
   const barsRef = useRef<HTMLDivElement>(null);
-  const frameRef = useRef<number>();
+  const frameRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (!analyser || !active) {

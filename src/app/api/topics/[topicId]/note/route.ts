@@ -13,7 +13,8 @@ import { StructuralLimitExceededError } from "@/lib/billing/structural-limits";
  * get-or-create logic lives in lib/notes.ts (extracted in Phase 5 so the
  * AI note-generation job can reuse it too).
  */
-export async function GET(_req: Request, { params }: { params: { topicId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ topicId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

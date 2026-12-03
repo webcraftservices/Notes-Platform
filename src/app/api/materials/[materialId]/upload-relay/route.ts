@@ -21,10 +21,8 @@ const S3_SERVER_RELAY_MAX_BYTES = 25 * 1024 * 1024;
  * back to this route for uploads <= 25 MiB rather than failing or leaving a
  * dangling `UPLOADING` material row.
  */
-export async function PUT(
-  req: Request,
-  { params }: { params: { materialId: string } }
-) {
+export async function PUT(req: Request, props: { params: Promise<{ materialId: string }> }) {
+  const params = await props.params;
   const perf = createPhaseTimer("materials.upload_relay");
   const user = await perf.measure("auth", () => getSessionUser());
   if (!user) return UNAUTHORIZED();

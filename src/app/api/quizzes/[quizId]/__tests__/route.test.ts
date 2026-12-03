@@ -58,7 +58,7 @@ describe("GET /api/quizzes/[quizId]", () => {
   it("rejects with 401 when there is no authenticated user", async () => {
     access.getSessionUser.mockResolvedValue(null);
 
-    const res = await GET(makeRequest(), { params: { quizId: "quiz-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ quizId: "quiz-1" }) });
 
     expect(res.status).toBe(401);
     expect(access.getAccessibleQuiz).not.toHaveBeenCalled();
@@ -67,7 +67,7 @@ describe("GET /api/quizzes/[quizId]", () => {
   it("returns 404 when the quiz doesn't exist", async () => {
     access.getAccessibleQuiz.mockResolvedValue(null);
 
-    const res = await GET(makeRequest(), { params: { quizId: "quiz-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ quizId: "quiz-1" }) });
 
     expect(res.status).toBe(404);
   });
@@ -75,13 +75,13 @@ describe("GET /api/quizzes/[quizId]", () => {
   it("returns 403 when the quiz exists but the user isn't authorized for it", async () => {
     access.getAccessibleQuiz.mockRejectedValue(new access.NotAuthorizedError());
 
-    const res = await GET(makeRequest(), { params: { quizId: "quiz-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ quizId: "quiz-1" }) });
 
     expect(res.status).toBe(403);
   });
 
   it("returns the quiz with questions in stable order for an authorized user", async () => {
-    const res = await GET(makeRequest(), { params: { quizId: "quiz-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ quizId: "quiz-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(200);
@@ -90,7 +90,7 @@ describe("GET /api/quizzes/[quizId]", () => {
   });
 
   it("CRITICAL: never exposes correctAnswer, explanation, or sources before an attempt is submitted", async () => {
-    const res = await GET(makeRequest(), { params: { quizId: "quiz-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ quizId: "quiz-1" }) });
     const json = await res.json();
 
     for (const question of json.quiz.questions) {
@@ -101,7 +101,7 @@ describe("GET /api/quizzes/[quizId]", () => {
   });
 
   it("never returns QuizAttempt rows — quiz content is shared, attempts are private", async () => {
-    const res = await GET(makeRequest(), { params: { quizId: "quiz-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ quizId: "quiz-1" }) });
     const json = await res.json();
 
     expect(json.quiz.attempts).toBeUndefined();

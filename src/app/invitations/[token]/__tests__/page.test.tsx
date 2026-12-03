@@ -61,7 +61,7 @@ describe("InvitationPage landing page (Phase 10C.1B)", () => {
       },
     });
 
-    const pageElement = await InvitationPage({ params: { token: "active-token" } });
+    const pageElement = await InvitationPage({ params: Promise.resolve({ token: "active-token" }) });
     const html = renderToStaticMarkup(pageElement);
 
     expect(html).toContain("Join Physics Study Circle");
@@ -87,14 +87,14 @@ describe("InvitationPage landing page (Phase 10C.1B)", () => {
       },
     });
 
-    await expect(InvitationPage({ params: { token: "deleted-token" } })).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(InvitationPage({ params: Promise.resolve({ token: "deleted-token" }) })).rejects.toThrow("NEXT_NOT_FOUND");
     expect(navigation.notFound).toHaveBeenCalled();
   });
 
   it("triggers notFound for non-existent invitation token", async () => {
     db.groupInvitation.findUnique.mockResolvedValue(null);
 
-    await expect(InvitationPage({ params: { token: "non-existent" } })).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(InvitationPage({ params: Promise.resolve({ token: "non-existent" }) })).rejects.toThrow("NEXT_NOT_FOUND");
     expect(navigation.notFound).toHaveBeenCalled();
   });
 });

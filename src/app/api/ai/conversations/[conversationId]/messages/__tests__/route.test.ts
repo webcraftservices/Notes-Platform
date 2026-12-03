@@ -111,7 +111,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
   it("rejects with 401 when there is no authenticated user, before touching any other dependency", async () => {
     access.getSessionUser.mockResolvedValue(null);
 
-    const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(res.status).toBe(401);
     expect(rateLimitModule.rateLimit).not.toHaveBeenCalled();
@@ -121,7 +121,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
   it("returns a 429 with a stable AI_RATE_LIMITED code when rate limited, and never calls the AI provider", async () => {
     rateLimitModule.rateLimit.mockResolvedValue({ success: false, remaining: 0 });
 
-    const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(429);
@@ -132,7 +132,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
   });
 
   it("checks the rate limit using the authenticated user's own id, not any client-supplied identity", async () => {
-    await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(rateLimitModule.rateLimit).toHaveBeenCalledWith("ai-chat:user-1", expect.any(Object));
     expect(rateLimitModule.rateLimit).toHaveBeenCalledTimes(1);
@@ -148,7 +148,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       groupId: null,
     });
 
-    await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(rateLimitModule.rateLimit).toHaveBeenCalledWith("ai-tutor-chat:user-1", expect.any(Object));
     expect(rateLimitModule.rateLimit).not.toHaveBeenCalledWith("ai-chat:user-1", expect.any(Object));
@@ -156,7 +156,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
   });
 
   it("uses only the normal AI Chat bucket for CHAT conversations", async () => {
-    await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(rateLimitModule.rateLimit).toHaveBeenCalledWith("ai-chat:user-1", expect.any(Object));
     expect(rateLimitModule.rateLimit).not.toHaveBeenCalledWith("ai-tutor-chat:user-1", expect.any(Object));
@@ -168,7 +168,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       new quotaModule.AIQuotaExceededError({ usedCredits: 200, limitCredits: 200, plan: { label: "Free" } })
     );
 
-    const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(429);
@@ -194,7 +194,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       return { usedCredits: 0, limitCredits: 200 };
     });
 
-    await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(calls).toEqual(["authorize-conversation", "authorize-scope", "quota-check"]);
   });
@@ -202,7 +202,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
   it("does not call the AI provider or authorize a scope for a conversation the user cannot access", async () => {
     access.getAccessibleAIConversation.mockRejectedValue(new access.NotAuthorizedError());
 
-    const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(res.status).toBe(403);
     expect(aiServiceRegistry.getAIService).not.toHaveBeenCalled();
@@ -210,7 +210,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
   });
 
   it("on success, records AI usage with the authenticated user's id, the resolved scope, and the real provider/model/token counts", async () => {
-    const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
     expect(res.status).toBe(200);
 
     expect(usageModule.recordAIUsage).toHaveBeenCalledWith(
@@ -227,7 +227,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
   });
 
   it("bounds the prior-message history fetch instead of loading the entire conversation", async () => {
-    await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(db.aIMessage.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -253,7 +253,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       topicId: null,
     });
 
-    await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(usageModule.recordAIUsage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "user-1", groupId: "group-1", workspaceId: null })
@@ -265,7 +265,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       throw new ServiceNotConfiguredError("AIService", ["GOOGLE_AI_API_KEY"]);
     });
 
-    const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+    const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
     expect(res.status).toBe(503);
     expect(usageModule.recordAIUsage).not.toHaveBeenCalled();
@@ -284,7 +284,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
       const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(res.status).toBe(503);
@@ -305,7 +305,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
       const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(res.status).toBe(500);
@@ -321,7 +321,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
         new quotaModule.AIQuotaExceededError({ usedCredits: 200, limitCredits: 200, plan: { label: "Free" } })
       );
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(res.status).toBe(429);
@@ -341,7 +341,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
       vi.spyOn(console, "error").mockImplementation(() => {});
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(typeof json.requestId).toBe("string");
@@ -353,7 +353,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
       vi.spyOn(console, "error").mockImplementation(() => {});
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(typeof json.requestId).toBe("string");
@@ -370,7 +370,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
         headers: { "Content-Type": "application/json", "x-request-id": "incoming-id-999" },
         body: JSON.stringify({ content: "hello" }),
       });
-      const res = await POST(req, { params: { conversationId: "conv-1" } });
+      const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(json.requestId).toBe("incoming-id-999");
@@ -381,14 +381,14 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
         new quotaModule.AIQuotaExceededError({ usedCredits: 200, limitCredits: 200, plan: { label: "Free" } })
       );
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(json.requestId).toBeUndefined();
     });
 
     it("emits a success/latency metric (never the prompt or reply content) when the AI call succeeds", async () => {
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       expect(res.status).toBe(200);
 
       const successCall = observability.sendDatadogMetric.mock.calls.find(
@@ -413,7 +413,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
       vi.spyOn(console, "error").mockImplementation(() => {});
 
-      await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
       const failureCall = observability.sendDatadogMetric.mock.calls.find(
         ([name]) => name === "ai.chat.requests"
@@ -478,7 +478,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
         new quotaModule.AITutorNotEnabledError({ label: "Free" })
       );
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(res.status).toBe(403);
@@ -497,7 +497,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
         groupId: null,
       });
 
-      await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
       expect(quotaModule.assertAiTutorEntitlement).not.toHaveBeenCalled();
     });
@@ -506,7 +506,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       const chatMock = vi.fn().mockResolvedValue({ content: "answer", tokensInput: 1, tokensOutput: 1 });
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
 
-      await POST(makeRequest({ content: "What is the zeroth law?" }), { params: { conversationId: "conv-1" } });
+      await POST(makeRequest({ content: "What is the zeroth law?" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
       const tutorCall = chatMock.mock.calls[0]![0];
       expect(tutorCall.messages[0]).toMatchObject({ role: "system" });
@@ -521,7 +521,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
         subjectId: null,
         groupId: null,
       });
-      await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const chatCall = chatMock.mock.calls[0]![0];
       expect(chatCall.messages.some((m: { role: string }) => m.role === "system")).toBe(false);
     });
@@ -530,7 +530,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       const chatMock = vi.fn().mockResolvedValue({ content: "answer", tokensInput: 1, tokensOutput: 1 });
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
 
-      await POST(makeRequest({ content: "What is the zeroth law?" }), { params: { conversationId: "conv-1" } });
+      await POST(makeRequest({ content: "What is the zeroth law?" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
       expect(chatMock.mock.calls[0]![0].context).toBeDefined();
       expect(retrieval.retrieveRelevantChunks).toHaveBeenCalledWith(
@@ -543,7 +543,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
     it("when nothing is indexed for the Topic, returns an honest 409 instead of calling the AI provider", async () => {
       retrieval.retrieveRelevantChunks.mockResolvedValue([]);
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
       const json = await res.json();
 
       expect(res.status).toBe(409);
@@ -566,14 +566,14 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       const chatMock = vi.fn().mockResolvedValue({ content: "general answer", tokensInput: 1, tokensOutput: 1 });
       aiServiceRegistry.getAIService.mockReturnValue({ providerName: "gemini", modelName: "m", chat: chatMock });
 
-      const res = await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      const res = await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
       expect(res.status).toBe(200);
       expect(chatMock).toHaveBeenCalled();
     });
 
     it("records usage under the tutor_chat category, not chat", async () => {
-      await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
       expect(usageModule.recordAIUsage).toHaveBeenCalledWith(expect.objectContaining({ category: "tutor_chat" }));
     });
@@ -590,7 +590,7 @@ describe("POST /api/ai/conversations/[conversationId]/messages", () => {
       access.getAccessibleAIScope.mockResolvedValue(WORKSPACE_SCOPE);
       retrieval.retrieveRelevantChunks.mockResolvedValue([]);
 
-      await POST(makeRequest({ content: "hello" }), { params: { conversationId: "conv-1" } });
+      await POST(makeRequest({ content: "hello" }), { params: Promise.resolve({ conversationId: "conv-1" }) });
 
       expect(usageModule.recordAIUsage).toHaveBeenCalledWith(expect.objectContaining({ category: "chat" }));
     });

@@ -34,7 +34,7 @@ describe("/api/notes/[noteId]/google-sync route", () => {
   it("GET returns 401 when unauthenticated and 200 with sync state when authorized", async () => {
     accessMocks.getSessionUser.mockResolvedValueOnce(null);
     const unauth = await GET(new Request("http://localhost/api/notes/n1/google-sync"), {
-      params: { noteId: "n1" },
+      params: Promise.resolve({ noteId: "n1" }),
     });
     expect(unauth.status).toBe(401);
 
@@ -50,7 +50,7 @@ describe("/api/notes/[noteId]/google-sync route", () => {
     });
 
     const okRes = await GET(new Request("http://localhost/api/notes/n1/google-sync"), {
-      params: { noteId: "n1" },
+      params: Promise.resolve({ noteId: "n1" }),
     });
     expect(okRes.status).toBe(200);
     const data = await okRes.json();
@@ -74,7 +74,7 @@ describe("/api/notes/[noteId]/google-sync route", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ direction: "auto" }),
       }),
-      { params: { noteId: "n1" } }
+      { params: Promise.resolve({ noteId: "n1" }) }
     );
     expect(res.status).toBe(200);
 
@@ -94,7 +94,7 @@ describe("/api/notes/[noteId]/google-sync route", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ direction: "auto" }),
       }),
-      { params: { noteId: "n1" } }
+      { params: Promise.resolve({ noteId: "n1" }) }
     );
     expect(conflictRes.status).toBe(409);
   });

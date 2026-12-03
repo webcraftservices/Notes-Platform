@@ -12,7 +12,8 @@ import { createNotifications, getGroupAdminUserIds } from "@/lib/notifications";
  * ensuring expiry transitions, email verification, and decline status updates
  * serialize cleanly with concurrent accept/cancel/resend operations.
  */
-export async function POST(_req: Request, { params }: { params: { token: string } }) {
+export async function POST(_req: Request, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params;
   const sessionUser = await getSessionUser();
   if (!sessionUser) return UNAUTHORIZED();
 

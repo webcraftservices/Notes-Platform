@@ -47,7 +47,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
   };
 
   it("accepts an ordinary save with well-formed Tiptap content", async () => {
-    const res = await PUT(makeRequest({ blocks: [validBlock] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [validBlock] }), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(200);
     expect(db.$transaction).toHaveBeenCalled();
   });
@@ -68,7 +68,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
       ),
     };
 
-    const res = await PUT(makeRequest({ blocks: [malicious] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [malicious] }), { params: Promise.resolve({ noteId: "note-1" }) });
 
     expect(res.status).toBe(400);
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -78,7 +78,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
   it("rejects a block with a 'constructor'/'prototype' key anywhere in its content", async () => {
     const malicious = { ...validBlock, content: { attrs: { constructor: { prototype: { polluted: true } } } } };
 
-    const res = await PUT(makeRequest({ blocks: [malicious] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [malicious] }), { params: Promise.resolve({ noteId: "note-1" }) });
 
     expect(res.status).toBe(400);
     expect(db.$transaction).not.toHaveBeenCalled();
@@ -113,7 +113,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
       ],
     };
 
-    const res = await PUT(makeRequest(clientPayload), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest(clientPayload), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.noteBlock.update).toHaveBeenCalledWith({
@@ -157,7 +157,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
       ],
     };
 
-    const res = await PUT(makeRequest(clientPayload), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest(clientPayload), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.noteBlock.update).toHaveBeenCalledWith({
@@ -189,7 +189,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
       },
     };
 
-    const res = await PUT(makeRequest({ blocks: [newBlockWithForgedMeta] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [newBlockWithForgedMeta] }), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.noteBlock.create).toHaveBeenCalledWith({
@@ -207,14 +207,14 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
       metadata: { constructor: { prototype: { polluted: true } } },
     };
 
-    const res = await PUT(makeRequest({ blocks: [malicious] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [malicious] }), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(400);
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it("returns 401 when there is no session", async () => {
     access.getSessionUser.mockResolvedValue(null);
-    const res = await PUT(makeRequest({ blocks: [validBlock] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [validBlock] }), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(401);
   });
 
@@ -222,7 +222,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
     access.getAccessibleNote.mockImplementation(() => {
       throw new access.NotAuthorizedError();
     });
-    const res = await PUT(makeRequest({ blocks: [validBlock] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [validBlock] }), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(403);
   });
 
@@ -239,7 +239,7 @@ describe("PUT /api/notes/[noteId]/blocks", () => {
       order: 0,
     };
 
-    const res = await PUT(makeRequest({ blocks: [block] }), { params: { noteId: "note-1" } });
+    const res = await PUT(makeRequest({ blocks: [block] }), { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.note.update).toHaveBeenCalledWith({

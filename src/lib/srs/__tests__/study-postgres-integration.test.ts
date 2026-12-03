@@ -565,7 +565,7 @@ describe.skipIf(!hasIsolatedTestDb)(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const res = await submitReviewRoute(req, { params: { deckId: deckAId } });
+        const res = await submitReviewRoute(req, { params: Promise.resolve({ deckId: deckAId }) });
         const json = await res.json();
         return { status: res.status, body: json };
       };

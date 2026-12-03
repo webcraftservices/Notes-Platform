@@ -160,7 +160,7 @@ describe("LIM-01 Canonical Lock Ordering, Note Routes, Decline Route & Job Compl
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: "Updated" }),
       }),
-      { params: { noteId: "note-1" } }
+      { params: Promise.resolve({ noteId: "note-1" }) }
     );
     expect(okPatch.status).toBe(200);
     expect(lockOrder).toEqual(["group_for_share", "member_for_share", "advisory:note:edit:note-1"]);
@@ -173,11 +173,11 @@ describe("LIM-01 Canonical Lock Ordering, Note Routes, Decline Route & Job Compl
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: "Updated 2" }),
       }),
-      { params: { noteId: "note-1" } }
+      { params: Promise.resolve({ noteId: "note-1" }) }
     );
     const resDelDeletedGrp = await deleteNote(
       new Request("https://example.test/api/notes/note-1", { method: "DELETE" }),
-      { params: { noteId: "note-1" } }
+      { params: Promise.resolve({ noteId: "note-1" }) }
     );
     const resBlocksDeletedGrp = await putNoteBlocks(
       new Request("https://example.test/api/notes/note-1/blocks", {
@@ -185,11 +185,11 @@ describe("LIM-01 Canonical Lock Ordering, Note Routes, Decline Route & Job Compl
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ blocks: [] }),
       }),
-      { params: { noteId: "note-1" } }
+      { params: Promise.resolve({ noteId: "note-1" }) }
     );
     const resRestoreDeletedGrp = await restoreNoteVersion(
       new Request("https://example.test/api/notes/note-1/versions/ver-1/restore", { method: "POST" }),
-      { params: { noteId: "note-1", versionId: "ver-1" } }
+      { params: Promise.resolve({ noteId: "note-1", versionId: "ver-1" }) }
     );
 
     expect([resPatchDeletedGrp.status, resDelDeletedGrp.status, resBlocksDeletedGrp.status, resRestoreDeletedGrp.status]).toEqual([
@@ -210,7 +210,7 @@ describe("LIM-01 Canonical Lock Ordering, Note Routes, Decline Route & Job Compl
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ blocks: [] }),
       }),
-      { params: { noteId: "note-1" } }
+      { params: Promise.resolve({ noteId: "note-1" }) }
     );
     expect(resBlocksDeletedNote.status).toBe(404);
     expect(tx.noteBlock.deleteMany).not.toHaveBeenCalled();
@@ -250,7 +250,7 @@ describe("LIM-01 Canonical Lock Ordering, Note Routes, Decline Route & Job Compl
     tx.groupInvitation.updateMany.mockResolvedValue({ count: 1 });
 
     const res = await declineInvitation(new Request("https://example.test", { method: "POST" }), {
-      params: { token: "dec-tok" },
+      params: Promise.resolve({ token: "dec-tok" }),
     });
     expect(res.status).toBe(409);
     expect(lockSeq).toEqual(["group_for_share", "invitation_for_update"]);
@@ -314,7 +314,7 @@ describe("LIM-01 Canonical Lock Ordering, Note Routes, Decline Route & Job Compl
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ subjectId: "clh0000000000000000000009" }),
       }),
-      { params: { materialId: "mat-1" } }
+      { params: Promise.resolve({ materialId: "mat-1" }) }
     );
 
     expect(res.status).toBe(200);

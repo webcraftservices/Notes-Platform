@@ -36,7 +36,8 @@ const NOTE_GENERATION_RATE_LIMIT = { limit: 5, windowSeconds: 60 };
  * (requires READY transcript) and documents (PDF, DOCX, PPTX, Google Docs,
  * requiring extracted text).
  */
-export async function POST(_req: Request, { params }: { params: { materialId: string } }) {
+export async function POST(_req: Request, props: { params: Promise<{ materialId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

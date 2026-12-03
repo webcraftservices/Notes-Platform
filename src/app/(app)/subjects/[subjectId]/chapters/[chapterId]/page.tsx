@@ -6,11 +6,12 @@ import { Breadcrumbs } from "@/components/shell/breadcrumbs";
 import { CreateTopicDialog } from "@/components/topics/create-topic-dialog";
 import { ChapterTabs } from "@/components/chapters/chapter-tabs";
 
-export default async function ChapterDetailPage({
-  params,
-}: {
-  params: { subjectId: string; chapterId: string };
-}) {
+export default async function ChapterDetailPage(
+  props: {
+    params: Promise<{ subjectId: string; chapterId: string }>;
+  }
+) {
+  const params = await props.params;
   const user = await requireUser();
   const chapter = await requireChapter(params.chapterId, user.id);
 

@@ -22,7 +22,7 @@ import {
 } from "@/lib/validation/search";
 
 interface SearchPageProps {
-  searchParams: {
+  searchParams: Promise<{
     q?: string;
     mode?: string;
     types?: string;
@@ -30,10 +30,11 @@ interface SearchPageProps {
     subjectId?: string;
     chapterId?: string;
     topicId?: string;
-  };
+  }>;
 }
 
-export default async function SearchPage({ searchParams }: SearchPageProps) {
+export default async function SearchPage(props: SearchPageProps) {
+  const searchParams = await props.searchParams;
   const user = await requireUser();
   const q = searchParams.q?.trim() ?? "";
 

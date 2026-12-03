@@ -70,7 +70,7 @@ export function RecorderPanel({
   const startTimeRef = useRef<number>(0);
   const accumulatedMsRef = useRef<number>(0);
   const isPausedRef = useRef<boolean>(false);
-  const timerRef = useRef<ReturnType<typeof setInterval>>();
+  const timerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
   useEffect(() => {
     fetch("/api/recording-usage")
