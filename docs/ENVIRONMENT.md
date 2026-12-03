@@ -39,14 +39,16 @@
 | | `PORT` | No | `3000` | Next.js standalone HTTP listen port |
 | | `HOSTNAME` | No | `0.0.0.0` | Required for container ingress binding |
 | | `LOG_FORMAT` | No | `json` | Structured JSON logs to stdout/stderr |
-| **Database** | `DATABASE_URL` | **Yes** | Required | Neon / PostgreSQL + `pgvector` runtime connection string |
+| **Database** | `DATABASE_URL` | **Yes** | Required | Neon / PostgreSQL + `pgvector` runtime connection string (pooled `-pooler` + `pgbouncer=true` + `sslmode=require` recommended for runtime; optional runtime overrides: `PRISMA_CONNECT_TIMEOUT_SECONDS`, `PRISMA_POOL_TIMEOUT_SECONDS`, `PRISMA_CONNECTION_LIMIT`) |
+| | `DIRECT_URL` *(fallback alias `DIRECT_DATABASE_URL`)* | **Yes** | Prerequisite for Neon DDL migrations (optional at app runtime) | Non-pooled Neon host connection string (same DB as `DATABASE_URL`) used by `npm run db:migrate:preflight`, `npm run db:migrate:deploy` (`scripts/prisma-direct.mjs`), and `prepare-concurrent-indexes.mjs`. Note: `prisma/schema.prisma` intentionally preserves `DATABASE_URL`-only PSL under Prisma `5.22.0` (`directUrl = env(...)` triggers `P1012` whenever unset) so web/worker/CI/Compose run cleanly without `DIRECT_URL`. |
 | **Auth & Security** | `NEXTAUTH_URL` | No | `https://<domain>` | Canonical origin for OAuth redirects & `Secure` cookies |
 | | `NEXTAUTH_SECRET` | **Yes** | Required | NextAuth session signing & HMAC fallback |
 | | `SITE_URL` | No | Falls back to `NEXTAUTH_URL` | Optional canonical metadata override |
 | **Worker Separation** | `BULLMQ_ENABLED` | No | `true` (when Redis configured) | Keeps BullMQ producer queue active on web |
 | | `BULLMQ_DEDICATED_WORKER` | No | `true` (baked in `web`) | Enqueues to Redis without falling back to web-process execution |
-| | `BULLMQ_EMBEDDED_WORKER` | No | `false` (baked in `web`) | Prevents `zenote-web` from starting an embedded BullMQ Worker |
+| | `BULLMQ_EMBEDDED_WORKER` | No | `false` (baked in `web`), `true` (default in local dev) | Controls embedded BullMQ Worker startup inside web (`false` prevents `zenote-web` from starting an embedded BullMQ Worker) |
 | | `BULLMQ_EMBEDDED_MAINTENANCE` | No | `false` (baked in `web`) | Disables web-process startup reconciliation & interval timers |
+| | `ZENOTE_PERF_LOG` / `ZENOTE_SERVER_TIMING` | No | `"true"` in dev (`"false"` opt-out); `"true"` | Controls structured `perf_timing` logs and safe `Server-Timing` headers |
 | | `BULLMQ_QUEUE_NAME` | No | `zenote-processing-jobs` | Must match `zenote-worker` |
 | **Redis (REST + TCP/TLS)** | `UPSTASH_REDIS_REST_URL` | No | Required for rate limits | REST endpoint for rate limiting & `/api/health` |
 | | `UPSTASH_REDIS_REST_TOKEN` | **Yes** | Required with REST URL | Also derives `rediss://default:<token>@<host>:6379` |
@@ -61,10 +63,16 @@
 | | `STORAGE_ACCESS_KEY_ID` | **Yes** | Required in `s3` mode | S3 API access key |
 | | `STORAGE_SECRET_ACCESS_KEY` | **Yes** | Required in `s3` mode | S3 API secret key |
 | | `STORAGE_LOCAL_DIR` | No | `./.storage` | Used only when `STORAGE_PROVIDER=local` |
-| **AI / Embeddings / STT** | `AI_PROVIDER` | No | `gemini` | Gemini structured synthesis & Socratic tutor |
-| | `GOOGLE_AI_API_KEY` | **Yes** | Required for AI routes | Google Gemini API key |
-| | `EMBEDDING_PROVIDER` | No | `openai` | `text-embedding-3-small` (`1536` dims) |
-| | `OPENAI_API_KEY` | **Yes** | Required for semantic RAG/embeddings | Also used if `SPEECH_PROVIDER=openai` |
+| **AI / Embeddings / STT** | `AI_PROVIDER` | No | `gemini` (or `""` to disable AI generation) | Gemini structured synthesis & Socratic tutor |
+| | `GOOGLE_AI_API_KEY` | **Yes** | Required when `AI_PROVIDER=gemini` (unless Vertex WIF/ADC) | Google Gemini API key |
+| | `EMBEDDING_PROVIDER` | No | `openai` \| `azure` | Embedding backend (`text-embedding-3-small`, `1536` dims) |
+| | `OPENAI_API_KEY` | **Yes** | Required when `EMBEDDING_PROVIDER=openai` | Direct OpenAI key for `text-embedding-3-small` (`1536` dims) and optional `whisper-1` |
+| | `AZURE_OPENAI_ENDPOINT` | No | Required when `EMBEDDING_PROVIDER=azure` | Base Azure OpenAI HTTPS resource URL (`https://<resource>.openai.azure.com/` or `.cognitiveservices.azure.com/`) |
+| | `AZURE_OPENAI_API_KEY` | **Yes** | Required when `EMBEDDING_PROVIDER=azure` | Azure OpenAI API key (`api-key` header auth) |
+| | `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` | No | Required when `EMBEDDING_PROVIDER=azure` | Azure deployment name (`text-embedding-3-small`, 1536 dims) |
+| | `AZURE_OPENAI_API_VERSION` | No | Required when `EMBEDDING_PROVIDER=azure` | Explicit Azure REST API version (e.g. `2024-06-01`) |
+| | `AZURE_OPENAI_EMBEDDING_MODEL` | No | Optional telemetry label | Recorded in `UsageRecord` (`azure-deployment:<deployment>` when unset) |
+| | `AZURE_OPENAI_EMBEDDING_SEND_DIMENSIONS` | No | `"true"` (`"false"` for `ada-002`) | Controls whether `dimensions: 1536` is sent in request body |
 | | `SPEECH_PROVIDER` | No | `assemblyai` | `assemblyai` or `openai` |
 | | `ASSEMBLYAI_API_KEY` | **Yes** | Required if `SPEECH_PROVIDER=assemblyai` | Speech-to-text + diarization |
 | **Google OAuth & Drive** | `GOOGLE_CLIENT_ID` | No | Required for Google Sign-In | NextAuth `GoogleProvider` client ID |
@@ -123,11 +131,12 @@
 | | `DOCUMENT_EXTRACTION_MAX_QUEUE_WAIT_MS` | No | `300000` | Max queue wait (ms) |
 | | `DOCUMENT_EXTRACTION_ACTIVE_TIMEOUT_MS` | No | `120000` | Max parse time per document |
 
-### 2.4 Database Migration Job (`migrator` Target)
+### 2.4 Database Migration Job (`migrator` Target & Operator Migration CLIs)
 
 | Variable | Secret? | Purpose |
 |---|---|---|
-| `DATABASE_URL` | **Yes** | Target PostgreSQL URL for `prisma migrate deploy` (for Neon, prefer the non-pooled direct endpoint during DDL migrations) |
+| `DATABASE_URL` | **Yes** | Target PostgreSQL URL for `prisma migrate deploy` (must be non-pooled unless `DIRECT_URL` is provided; `validateRuntimeConfiguration({ role: "migrator", strict: true })` fails closed on PgBouncer/pooled URLs when `DIRECT_URL` is absent) |
+| `DIRECT_URL` *(or `DIRECT_DATABASE_URL`)* | **Yes** | Non-pooled direct PostgreSQL URL targeting the exact same database as `DATABASE_URL`. Used automatically by `scripts/prisma-direct.mjs` (`npm run db:migrate:deploy`, `npm run db:migrate:status`) and `scripts/migration-preflight.mjs`. |
 
 ---
 

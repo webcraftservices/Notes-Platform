@@ -51,10 +51,17 @@ retrieval quality.
 Follow the pattern already established by `src/lib/services/speech.ts` +
 `speech-openai.ts`/`speech-assemblyai.ts`:
 
-1. Create `src/lib/services/embedding-openai.ts` (or `-google.ts`) exporting
+1. Create `src/lib/services/embedding-openai.ts` (or `-azure.ts` / `-google.ts`) exporting
    a class implementing `EmbeddingService`, including a `dimensions` field.
    Assert the dimension is 1536 at construction time so a misconfigured
    model fails loudly instead of silently writing wrong-sized vectors.
+
+### Switching Between Direct OpenAI and Azure OpenAI Embeddings
+
+Both backends sit behind `getEmbeddingService()` ([src/lib/services/embedding.ts](../src/lib/services/embedding.ts)) and share `OpenAIEmbeddingService` ([embedding-openai.ts](../src/lib/services/embedding-openai.ts)) with identical `1536`-dimensional validation, batching (`100` chunks/call), and retry semantics:
+
+- **Direct OpenAI (`EMBEDDING_PROVIDER="openai"`):** set `OPENAI_API_KEY`. Uses model `text-embedding-3-small` (`dimensions: 1536`).
+- **Azure OpenAI (`EMBEDDING_PROVIDER="azure"`, [embedding-azure.ts](../src/lib/services/embedding-azure.ts)):** set `AZURE_OPENAI_ENDPOINT` (base HTTPS resource URL such as `https://<resource>.openai.azure.com/` or `https://<resource>.cognitiveservices.azure.com/`, without `/deployments` or `/openai/v1`), `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT` (your deployed `text-embedding-3-small` deployment returning 1536 vectors), and `AZURE_OPENAI_API_VERSION` (e.g. `2024-06-01`). Optional: `AZURE_OPENAI_EMBEDDING_MODEL` (telemetry name in `UsageRecord`) and `AZURE_OPENAI_EMBEDDING_SEND_DIMENSIONS` (`"true"` default; `"false"` only for `text-embedding-ada-002`). Do **not** mix different embedding models inside the same `MaterialChunk` / `NoteChunk` HNSW vector index.
 2. Create `src/lib/services/ai-anthropic.ts` (or `-openai.ts`/`-google.ts`)
    exporting a class implementing `AIService`.
 3. In `embedding.ts`/`ai.ts`, add a branch for the provider (mirroring how

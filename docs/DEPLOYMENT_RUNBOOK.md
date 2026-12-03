@@ -88,27 +88,155 @@ npm run build
 npm run verify:readiness
 ```
 
-### 3.2 Staging Deploy -> Validation -> Production Promotion
-Before running CD, configure GitHub Environment/Repository variables (`vars.*`) for `.github/workflows/cd-azure-container-apps.yml`:
-- Required core & storage: `AZURE_RESOURCE_GROUP`, `ACR_NAME`, `ACR_LOGIN_SERVER`, `PUBLIC_BASE_URL`, `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_REGION` (defaults `'auto'`)
-- Vertex WIF: `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` (`'us-central1'`), `GOOGLE_WIF_AUDIENCE`, `GOOGLE_WIF_AZURE_RESOURCE` (`'api://AzureADTokenExchange'`), `GOOGLE_WIF_SERVICE_ACCOUNT`
-- Secret flags: `ENABLE_OPENAI_SECRET`, `ENABLE_GEMINI_API_KEY_SECRET`, `ENABLE_ASSEMBLYAI_SECRET`, `ENABLE_GOOGLE_OAUTH_SECRETS`, `ENABLE_GOOGLE_DRIVE_CLIENT_SECRETS`, `ENABLE_GOOGLE_TOKEN_ENCRYPTION_SECRET`, `ENABLE_GOOGLE_WEBHOOK_SECRET`, `ENABLE_STRIPE_BILLING_SECRETS`, `ENABLE_DATADOG_SECRET`
-- Non-secret runtime integration config: `DD_SITE` (`'datadoghq.com'`), `ALLOWED_REDIRECT_ORIGINS`, `GOOGLE_DRIVE_WEBHOOK_URL`, `STRIPE_PRICE_ID_STUDENT`, `STRIPE_PRICE_ID_PRO`, `STRIPE_PRICE_ID_TEAM`, `STRIPE_PRICE_ID_INSTITUTION`
+### 3.2 Canonical 10-Step Staging Deployment Sequence
 
-1. Trigger `.github/workflows/cd-azure-container-apps.yml` targeting **`staging`** with an immutable release tag (e.g. git SHA or `vX.Y.Z`).
-2. Pipeline sequence:
-   - Authenticates to Azure via **GitHub OIDC (`id-token: write`)** (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` secrets).
-   - Builds and pushes `zenote-migrator:<tag>`, `zenote-web:<tag>`, and `zenote-worker:<tag>` to ACR (passing build-time `NEXT_PUBLIC_SITE_URL` and `STORAGE_ENDPOINT` for CSP injection).
-   - Step 1 (Infra + Migrator Update): Applies `infra/azure/main.bicep` with `deployContainerApps=true deployWorkloadApps=false` and the complete non-secret parameter + `ENABLE_*` flag set so Key Vault/Identity/Migrator config stay in sync without rolling out web/worker code ahead of DB migrations.
-   - Step 2 (Migrator Gate): Starts `zenote-<env>-migrator` (`prisma migrate deploy`), polls execution state until **`Succeeded`**, and fails fast on `Failed`, `Cancelled`, `Stopped`, unexpected status, or timeout.
-   - Step 3 (Web + Worker Rollout): **Only after migration `Succeeded`**, applies `infra/azure/main.bicep` with `deployContainerApps=true deployWorkloadApps=true` (`webImage` + `workerImage` + full non-secret parameters + explicit `ENABLE_*` secret feature flags).
-   - Runs `npm run smoke:check -- --web-url <staging-url>` verifying:
-     - `GET /api/health/live` -> `200 { status: "alive" }`
-     - `GET /api/health` -> `200`, `database: "connected"`, `config: "ok"`, `queue.workerMode: "dedicated"`
-     - `GET /api/auth/providers` -> `200`
-     - Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`)
-3. Manually spot-check staging flows (Google OAuth login, R2 presigned upload -> BullMQ worker extraction SSE, Gemini RAG chat, Stripe webhook test event).
-4. Promote the exact immutable `<tag>` to **`production`** via `workflow_dispatch` (protected by GitHub `production` environment reviewers).
+> **Safety Invariants:**
+> - Never run migrations against an unidentified or shared database (such as `/neondb`).
+> - Never run embedding backfill against a live production database without explicit scoping and authorization.
+> - All cloud operations requiring live provisioning or credentials are explicitly tagged with `[REQUIRES AUTHORIZATION]`.
+
+The canonical, deterministic sequence for deploying, verifying, and rolling out a Zenote Phase 3 staging environment comprises ten strictly ordered stages:
+
+```
++----------------------------------------------------------------------------------------------------+
+|                               CANONICAL 10-STAGE DEPLOYMENT PIPELINE                               |
+|                                                                                                    |
+| [1. Infra Provision] -> [2. DB Prep] -> [3. Concurrent Indexes] -> [4. Schema Migration]         |
+|                                                                                 |                  |
+| [8. E2E Browser Testing] <- [7. Health Probes] <- [6. Worker Active] <- [5. Workload Container]   |
+|            |                                                                                       |
+|            v                                                                                       |
+| [9. Controlled Backfill] -> [10. Operational Monitoring]                                           |
++----------------------------------------------------------------------------------------------------+
+```
+
+#### Step 1: Infrastructure Provisioning [REQUIRES AUTHORIZATION]
+Deploy foundational Azure resources without container revisions using the two-stage bootstrap (`deployContainerApps=false`):
+```bash
+az deployment group create \
+  --resource-group zenote-staging-rg \
+  --template-file infra/azure/main.bicep \
+  --parameters \
+    environmentName=staging \
+    deployContainerApps=false \
+    acrName=zenotestagingacr \
+    publicBaseUrl=https://staging.zenote.app \
+    storageEndpoint=https://staging-r2.cloudflarestorage.com \
+    storageBucket=zenote-staging-media
+```
+This provisions Log Analytics, Application Insights, User-Assigned Managed Identity (`zenote-staging-id`), Azure Key Vault (`zenotestaging...`), and Container Apps Managed Environment (`zenote-staging-env`).
+
+#### Step 2: Database Preparation [REQUIRES AUTHORIZATION]
+Create an isolated staging database (e.g., Neon branch `zenote_staging`) and ensure the `pgvector` extension is installed before schema initialization:
+```sql
+-- Connect via psql using direct (non-pooled) staging connection:
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+Populate `DATABASE-URL` in Key Vault with the direct staging connection string, and populate `UPSTASH-REDIS-REST-URL`, `UPSTASH-REDIS-REST-TOKEN`, `NEXTAUTH-SECRET`, and `STORAGE-*` secrets into Key Vault.
+
+#### Step 3: Concurrent Index Preparation (`LIM-09`) [REQUIRES AUTHORIZATION]
+Before modifying any shared database, verify sanitized connection parity (`DATABASE_URL` pooled vs `DIRECT_URL` non-pooled same target) and pre-flight metadata:
+```bash
+npm run db:migrate:preflight
+```
+On an already-populated database with existing data, pre-create the `pre_migrate` indexes concurrently via `DIRECT_URL` (with `DIRECT_DATABASE_URL` also accepted in shell wrappers) without acquiring table-level exclusive locks:
+```bash
+node scripts/prepare-concurrent-indexes.mjs | psql "$DIRECT_URL" -v ON_ERROR_STOP=1
+# Verify all concurrent indexes (and schema-wide pg_index) are valid (returns 0 rows on success):
+psql "$DIRECT_URL" -Atc "$(node scripts/prepare-concurrent-indexes.mjs --check-all-invalid-sql)"
+```
+*(On a brand-new, empty database, this step may be bypassed as tables contain 0 rows and standard migration indexes build in < 600ms).*
+
+#### Step 4: Schema Migration Execution [REQUIRES AUTHORIZATION]
+Trigger the `zenote-staging-migrator` ACA job running `prisma migrate deploy`:
+```bash
+# Update migrator job definition:
+az deployment group create \
+  --resource-group zenote-staging-rg \
+  --template-file infra/azure/main.bicep \
+  --parameters environmentName=staging deployContainerApps=true deployWorkloadApps=false ...
+
+# Execute migration job and wait for Succeeded status:
+EXEC_NAME=$(az containerapp job start --name "zenote-staging-migrator" --resource-group zenote-staging-rg --query name -o tsv)
+az containerapp job execution show --name "zenote-staging-migrator" --resource-group zenote-staging-rg --job-execution-name "$EXEC_NAME" --query properties.status -o tsv
+```
+The deployment pipeline fails fast if migration status is `Failed`, `Cancelled`, or `Stopped`.
+
+#### Step 5: Container Workload Deployment [REQUIRES AUTHORIZATION]
+Only after the migration job reaches `Succeeded`, roll out `zenote-web` and `zenote-worker` container revisions:
+```bash
+az deployment group create \
+  --resource-group zenote-staging-rg \
+  --template-file infra/azure/main.bicep \
+  --parameters \
+    environmentName=staging \
+    deployContainerApps=true \
+    deployWorkloadApps=true \
+    webImage=zenotestagingacr.azurecr.io/zenote-web:RELEASE_TAG \
+    workerImage=zenotestagingacr.azurecr.io/zenote-worker:RELEASE_TAG \
+    ...
+```
+
+#### Step 6: Worker Activation & Provisioning Verification [REQUIRES AUTHORIZATION]
+Confirm `zenote-staging-worker` provisioning state is `Succeeded`:
+```bash
+az containerapp show --name "zenote-staging-worker" --resource-group zenote-staging-rg --query properties.provisioningState -o tsv
+```
+The dedicated worker starts consuming BullMQ queues, runs startup reconciliation (`reconcileStrandedProcessingJobs()`), and exposes `/live` and `/health` HTTP probes on port 3001.
+
+#### Step 7: Application Health Verification [REQUIRES AUTHORIZATION]
+Execute automated HTTP smoke check against the public staging base URL:
+```bash
+npm run smoke:check -- --web-url https://staging.zenote.app --retries 10 --delay-ms 3000
+```
+Verifies:
+- `GET /api/health/live` -> HTTP 200 `{ status: "alive" }`
+- `GET /api/health` -> HTTP 200, `database: "connected"`, `config: "ok"`, `queue.workerMode: "dedicated"`
+- `GET /api/auth/providers` -> HTTP 200
+- Security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`)
+
+#### Step 8: End-to-End Browser Testing (`LIM-11`) [REQUIRES AUTHORIZATION]
+Run the authored Playwright browser automation suite against the live staging application:
+```bash
+PLAYWRIGHT_BASE_URL="https://staging.zenote.app" npm run test:e2e
+```
+Validates authentication, note creation, Tiptap autosave, Command Palette search, flashcards review, and quiz flows across Chromium, Firefox, WebKit, and mobile viewports.
+
+#### Step 9: Controlled Embedding Backfill & Scale Benchmark (`LIM-12`) [REQUIRES AUTHORIZATION]
+If staging documents lack vector embeddings, execute a controlled backfill with batch limits and rate limiting:
+```bash
+node scripts/backfill-embeddings.mjs --batch-size 50 --rate-limit 200
+# Run isolated pgvector scale verification:
+node scripts/benchmark-pgvector-scale.mjs --records 1000
+```
+
+#### Step 10: Operational Monitoring & Alert Verification (`LIM-23`) [REQUIRES AUTHORIZATION]
+Deploy and verify scheduled query alert rules in Application Insights:
+```bash
+az deployment group create \
+  --resource-group zenote-staging-rg \
+  --template-file infra/monitoring/azure-monitor-alerts.bicep \
+  --parameters \
+    environmentName=staging \
+    logAnalyticsWorkspaceId="/subscriptions/.../resourceGroups/zenote-staging-rg/providers/Microsoft.OperationalInsights/workspaces/zenote-staging-logs"
+```
+Verify AppTraces and AppMetrics ingestion in Log Analytics and confirm alert thresholds.
+
+---
+
+### 3.3 CI/CD GitHub Actions Automation (`cd-azure-container-apps.yml`)
+The 10-step sequence is automated via `.github/workflows/cd-azure-container-apps.yml`:
+- Trigger: `workflow_dispatch` with required choice `environment: staging | production`.
+- Protection: Production deployments are strictly gated to branch `refs/heads/main` via the production branch guard.
+- Concurrency: `cancel-in-progress: false` prevents concurrent deployment interruption.
+- OIDC: Passwordless Azure authentication via `id-token: write`.
+- Step 1: Provisions Bicep with `deployWorkloadApps=false`.
+- Step 2: Runs migrator job and polls for `Succeeded`.
+- Step 3: Deploys web + worker revisions.
+- Step 4: Verifies worker provisioning state.
+- Step 5: Runs smoke checks against the web URL.
+
+After staging verification is accepted, promote the immutable tag to production via GitHub Environment Reviewers approval.
 
 ---
 
@@ -152,28 +280,29 @@ Follow the appropriate procedure below depending on target database state:
 #### B. Populated Staging / Production Database Rollout (Online Concurrent Pre-Creation)
 When rolling out Phase 12–15 migrations to an already-populated database with active write traffic:
 1. **Generate & Execute Pre-Migration Concurrent Indexes (Outside Transactions):**
-   Use a **direct (non-pooled) PostgreSQL connection** (`DIRECT_DATABASE_URL`) and pipe the single-statement `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS` script to `psql` **without** `--single-transaction` (`-1`):
+   First run sanitized preflight (`npm run db:migrate:preflight`), then use a **direct (non-pooled) PostgreSQL connection** (`DIRECT_URL`, or legacy `DIRECT_DATABASE_URL`) and pipe the single-statement `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS` script to `psql` **without** `--single-transaction` (`-1`):
    ```bash
-   node scripts/prepare-concurrent-indexes.mjs | psql "$DIRECT_DATABASE_URL" -v ON_ERROR_STOP=1
+   node scripts/prepare-concurrent-indexes.mjs | psql "$DIRECT_URL" -v ON_ERROR_STOP=1
    ```
-   - `scripts/prepare-concurrent-indexes.mjs` emits `SET statement_timeout = '0'; SET lock_timeout = '5s';` and creates all `12` `pre_migrate` indexes across the `11` pre-existing tables (`Subject`, `Chapter`, `Topic`, `Material`, `Group`, `FlashcardDeck`, `Flashcard`, `FlashcardReview` [2 indexes], `MaterialChunk`, `ProcessingJob`, `Subscription`) using `CONCURRENTLY IF NOT EXISTS` without blocking writes.
-   - Brand-new tables (`NoteChunk`, `BillingWebhookEvent`) are created empty by their respective migrations (`0` rows), and new-column indexes (`7` `in_migration_or_post_column` indexes) can be built concurrently via `node scripts/prepare-concurrent-indexes.mjs --post-column-only` (or `--include-post-column` if the `ADD COLUMN IF NOT EXISTS` DDL is pre-applied).
+   - To emit only indexes for specific pending migrations (e.g., Migrations 12–13 when Phase 12 is already applied), pass `--migrations 20261112223000_phase14_google_drive_sync_and_slides,20261113210000_phase15_durable_jobs_and_billing`.
+   - `scripts/prepare-concurrent-indexes.mjs` emits `SET statement_timeout = '0'; SET lock_timeout = '5s';` and creates `pre_migrate` indexes (`ProcessingJob_status_createdAt_idx`, `Subscription_externalCustomerId_idx`, plus Phase 12/13 entries if absent) using `CONCURRENTLY IF NOT EXISTS` without blocking writes.
+   - Brand-new tables (`NoteChunk`, `BillingWebhookEvent`, and Phase 2 `OrphanStorageCleanup` in Migration 14) are created empty (`0` rows). Note Migration 14 (`CREATE TABLE "OrphanStorageCleanup"`) intentionally omits `IF NOT EXISTS` and must be executed strictly once by `prisma migrate deploy` (never pre-create the table manually). New-column indexes (`7` `in_migration_or_post_column` indexes) can be built concurrently via `--post-column-only` after columns exist or recovered via `--recover-index`.
 2. **Verify Zero Invalid Concurrent Indexes (`pg_index.indisvalid`) Before Running `prisma migrate deploy`:**
    > **Critical PostgreSQL Behavior:** If `CREATE INDEX CONCURRENTLY` is interrupted or fails (e.g., deadlock or unique violation), PostgreSQL leaves an **invalid** index entry (`pg_index.indisvalid = false`). Because `CREATE INDEX IF NOT EXISTS` inside `prisma migrate deploy` checks only whether the index relation name exists in `pg_class` — **not** whether `indisvalid = true` — a leftover invalid index would cause `prisma migrate deploy` to silently skip index creation (`NOTICE: relation "..." already exists, skipping`) and leave the index permanently unusable by the query planner!
    ```bash
    # Must return 0 rows before proceeding to prisma migrate deploy:
-   psql "$DIRECT_DATABASE_URL" -Atc "$(node scripts/prepare-concurrent-indexes.mjs --check-invalid-sql)"
+   psql "$DIRECT_URL" -Atc "$(node scripts/prepare-concurrent-indexes.mjs --check-all-invalid-sql)"
    ```
 3. **Recovery If Any Concurrent Index Is Marked `indisvalid = false`:**
    If step 2 returns any index name (e.g., `idx_material_chunk_embedding_hnsw`), print and execute its recovery SQL before running `prisma migrate deploy`:
    ```bash
-   node scripts/prepare-concurrent-indexes.mjs --recover-index idx_material_chunk_embedding_hnsw | psql "$DIRECT_DATABASE_URL" -v ON_ERROR_STOP=1
+   node scripts/prepare-concurrent-indexes.mjs --recover-index idx_material_chunk_embedding_hnsw | psql "$DIRECT_URL" -v ON_ERROR_STOP=1
    ```
    This runs `DROP INDEX CONCURRENTLY IF EXISTS "<index_name>";` followed by a clean `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...`. Re-run step 2 to confirm `0` invalid rows.
-4. **Run `npx prisma migrate deploy` (`zenote-migrator`):**
-   Once all pre-created concurrent indexes are valid (`indisvalid = true`), run `npx prisma migrate deploy`. Every pre-created `CREATE [UNIQUE] INDEX IF NOT EXISTS` statement in the migration files becomes an instantaneous metadata no-op (`0 ms` lock impact), and Prisma records all 13 migrations cleanly in `_prisma_migrations`.
+4. **Run `npm run db:migrate:deploy` (`scripts/prisma-direct.mjs migrate deploy`) or `zenote-migrator`:**
+   Once all pre-created concurrent indexes are valid (`indisvalid = true`), run `npm run db:migrate:deploy` (which resolves `DIRECT_URL` and blocks pooled endpoints before calling `prisma migrate deploy`). Every pre-created `CREATE [UNIQUE] INDEX IF NOT EXISTS` statement in the migration files becomes an instantaneous metadata no-op (`0 ms` lock impact), and Prisma records all migrations cleanly in `_prisma_migrations`.
 5. **Post-Migration Verification:**
-   Re-run the invalid-index check after `prisma migrate deploy` completes to confirm all `19` Phase 12–15 indexes are valid and ready (`indisvalid = true AND indisready = true`).
+   Re-run `psql "$DIRECT_URL" -Atc "$(node scripts/prepare-concurrent-indexes.mjs --check-all-invalid-sql)"` and `npm run db:migrate:status` after `migrate deploy` completes to confirm zero invalid indexes (`indisvalid = true AND indisready = true`) and zero pending migrations.
 
 ---
 
