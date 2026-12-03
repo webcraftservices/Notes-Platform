@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { nanoid } from "nanoid";
-import { Plus, Loader2, ExternalLink, RefreshCw, AlertTriangle } from "lucide-react";
+import { Plus, Loader2, ExternalLink, RefreshCw, AlertTriangle, AlertCircle, RotateCcw } from "lucide-react";
 import {
   DndContext,
   closestCenter,
@@ -19,6 +19,7 @@ import { VersionHistoryDialog } from "@/components/notes/version-history-dialog"
 import { Button } from "@/components/ui/button";
 import { EMPTY_TIPTAP_DOC } from "@/lib/note-block-style";
 import { toSafeHttpUrl } from "@/lib/safe-url";
+import { classifyApiError, classifyFetchError } from "@/lib/safe-error";
 
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
@@ -56,9 +57,69 @@ function toLocal(blocks: ApiBlock[]): LocalBlock[] {
     }));
 }
 
+export async function fetchTopicNote(
+  topicId: string
+): Promise<
+  | { ok: true; note: { id: string; blocks: ApiBlock[]; externalRef?: unknown } }
+  | { ok: false; error: import("@/lib/safe-error").ClassifiedError }
+> {
+  try {
+    const r = await fetch(`/api/topics/${topicId}/note`);
+    if (!r.ok) {
+      const errorData = await r.json().catch(() => null);
+      const classified = classifyApiError(r.status, errorData);
+      return { ok: false, error: classified };
+    }
+    const d = await r.json();
+    if (!d || !d.note) return { ok: false, error: classifyApiError(500) };
+    return { ok: true, note: d.note };
+  } catch (err) {
+    const classified = classifyFetchError(err);
+    return { ok: false, error: classified };
+  }
+}
+
+export function NoteEditorErrorCard({
+  error,
+  onRetry,
+  isRetrying,
+}: {
+  error: string;
+  onRetry: () => void;
+  isRetrying?: boolean;
+}) {
+  return (
+    <div
+      data-testid="note-editor-error"
+      className="rounded-xl border border-line/80 bg-paper-raised/60 p-8 text-center shadow-subtle dark:border-line-dark/80 dark:bg-graphite-900/60 my-6"
+    >
+      <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-signal-danger/10 text-signal-danger dark:bg-signal-danger/20">
+        <AlertCircle className="h-5 w-5" />
+      </div>
+      <h3 className="mt-3 font-display text-base font-semibold text-ink dark:text-white">
+        Couldn&apos;t load topic notes
+      </h3>
+      <p className="mx-auto mt-1 max-w-sm text-xs text-ink-muted dark:text-white/60">
+        {error}
+      </p>
+      <Button
+        variant="secondary"
+        className="mt-4 gap-2"
+        onClick={onRetry}
+        loading={isRetrying}
+      >
+        <RotateCcw className="h-3.5 w-3.5" />
+        Retry loading notes
+      </Button>
+    </div>
+  );
+}
+
 export function NoteEditor({ topicId }: { topicId: string }) {
   const [noteId, setNoteId] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<LocalBlock[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isRetrying, setIsRetrying] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
   const [googleRef, setGoogleRef] = useState<NoteGoogleDocRefClient | null>(null);
   const [googleSyncing, setGoogleSyncing] = useState(false);
@@ -68,20 +129,25 @@ export function NoteEditor({ topicId }: { topicId: string }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
 
   const loadTopicNote = useCallback(async () => {
+    setLoadError(null);
     try {
-      const r = await fetch(`/api/topics/${topicId}/note`);
-      const d = await r.json();
-      setNoteId(d.note.id);
-      const local = toLocal(d.note.blocks);
+      const result = await fetchTopicNote(topicId);
+      if (!result.ok) {
+        setLoadError(result.error.message);
+        toast.error(result.error.message);
+        return;
+      }
+      setNoteId(result.note.id);
+      const local = toLocal(result.note.blocks);
       setBlocks(local);
       blocksRef.current = local;
-      if (d.note.externalRef?.provider === "google_docs") {
-        setGoogleRef(d.note.externalRef as NoteGoogleDocRefClient);
+      if ((result.note.externalRef as any)?.provider === "google_docs") {
+        setGoogleRef(result.note.externalRef as NoteGoogleDocRefClient);
       } else {
         setGoogleRef(null);
       }
-    } catch {
-      toast.error("Couldn't load notes for this topic.");
+    } catch (err) {
+      setLoadError("Unable to load topic notes. Please try again.");
     }
   }, [topicId]);
 
@@ -219,6 +285,19 @@ export function NoteEditor({ topicId }: { topicId: string }) {
     setSaveStatus("saved");
   }
 
+  if (loadError && (!noteId || blocks === null)) {
+    return (
+      <NoteEditorErrorCard
+        error={loadError}
+        onRetry={() => {
+          setIsRetrying(true);
+          void loadTopicNote().finally(() => setIsRetrying(false));
+        }}
+        isRetrying={isRetrying}
+      />
+    );
+  }
+
   if (!noteId || blocks === null) {
     return (
       <div className="flex justify-center py-16">
@@ -296,13 +375,19 @@ export function NoteEditor({ topicId }: { topicId: string }) {
       )}
 
       {blocks.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-line px-6 py-14 text-center dark:border-line-dark">
-          <p className="text-sm text-ink-muted dark:text-white/50">
-            No sections yet. Add one to start writing.
+        <div className="rounded-xl border border-dashed border-line/80 bg-paper-raised/40 p-10 text-center dark:border-line-dark/80 dark:bg-graphite-900/40">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-accent-soft text-accent-strong">
+            <Plus className="h-5 w-5" />
+          </div>
+          <h3 className="mt-3 font-display text-base font-semibold text-ink dark:text-white">
+            Topic note canvas is empty
+          </h3>
+          <p className="mx-auto mt-1 max-w-sm text-xs text-ink-muted dark:text-white/50">
+            Add your first structured block to record key concepts, formulas, or generate comprehensive notes from your course materials.
           </p>
           <Button variant="secondary" className="mt-4" onClick={handleAddBlock}>
-            <Plus className="h-4 w-4" />
-            Add section
+            <Plus className="h-4 w-4 mr-1.5" />
+            Add first section
           </Button>
         </div>
       ) : (
@@ -323,8 +408,8 @@ export function NoteEditor({ topicId }: { topicId: string }) {
       )}
 
       {blocks.length > 0 && (
-        <Button variant="secondary" className="mt-3" onClick={handleAddBlock}>
-          <Plus className="h-4 w-4" />
+        <Button variant="secondary" className="mt-4 w-full justify-center border-dashed py-3 hover:border-accent hover:text-accent-strong" onClick={handleAddBlock}>
+          <Plus className="h-4 w-4 mr-1.5" />
           Add section
         </Button>
       )}

@@ -11,8 +11,12 @@ import {
 } from "@/lib/access";
 import { assertSubjectScopeInvariant } from "@/lib/subject-scope";
 import { createSubjectSchema } from "@/lib/validation/hierarchy";
-import { zodError, UNAUTHORIZED, FORBIDDEN, NOT_FOUND } from "@/lib/api-response";
+import { zodError, jsonError, UNAUTHORIZED, FORBIDDEN, NOT_FOUND } from "@/lib/api-response";
 import { ActivityAction, createActivityLog } from "@/lib/activity";
+import {
+  assertCanCreateSubject,
+  StructuralLimitExceededError,
+} from "@/lib/billing/structural-limits";
 
 export async function GET(req: Request) {
   const user = await getSessionUser();
@@ -96,6 +100,7 @@ export async function POST(req: Request) {
     }
 
     const workspace = await getPrimaryWorkspace(user.id);
+    await assertCanCreateSubject(user.id);
     assertSubjectScopeInvariant({ workspaceId: workspace.id, groupId: null });
     const subject = await db.subject.create({
       data: { ...rest, workspaceId: workspace.id },
@@ -103,6 +108,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ subject }, { status: 201 });
   } catch (err) {
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
+    if (err instanceof StructuralLimitExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resource: err.resource,
+        currentCount: err.currentCount,
+        limit: err.limit,
+      });
+    }
     throw err;
   }
 }

@@ -5,28 +5,41 @@ import { Loader2 } from "lucide-react";
 
 export function TextViewer({ src }: { src: string }) {
   const [content, setContent] = useState<string | null>(null);
-  const [error, setError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setContent(null);
+    setErrorMessage(null);
+
     fetch(src)
       .then((res) => {
-        if (!res.ok) throw new Error("Failed to load");
+        if (!res.ok) {
+          throw new Error(
+            res.status === 404
+              ? "This file could not be found in storage. It may need to be re-uploaded."
+              : `Couldn't load this file's content (HTTP ${res.status}).`
+          );
+        }
         return res.text();
       })
       .then((text) => {
         if (!cancelled) setContent(text);
       })
-      .catch(() => {
-        if (!cancelled) setError(true);
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof Error ? err.message : "Couldn't load this file's content."
+          );
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [src]);
 
-  if (error) {
-    return <p className="text-sm text-signal-danger">Couldn&apos;t load this file&apos;s content.</p>;
+  if (errorMessage) {
+    return <p className="text-sm text-signal-danger">{errorMessage}</p>;
   }
 
   if (content === null) {

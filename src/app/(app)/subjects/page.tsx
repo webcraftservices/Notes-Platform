@@ -24,7 +24,7 @@ export default async function SubjectsPage() {
       <Topbar actions={subjects.length > 0 ? <NewSubjectButton /> : null}>
         <Breadcrumbs trail={[{ label: "My Subjects" }]} />
       </Topbar>
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
         <div className="mx-auto max-w-5xl">
           <div className="mb-6 flex items-center justify-between">
             <div>

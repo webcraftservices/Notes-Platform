@@ -269,6 +269,66 @@ describe("Phase 15 — Queue Connection, Dispatcher, and Crash Recovery (LIM-18)
       expect(summary.strandedMaterialsRecovered).toBe(1);
       expect(dispatched).toEqual(["job-recovered-sync"]);
     });
+
+    it("recovers from PostgreSQL error 42703 (missing attempts column) by falling back to baseline projection", async () => {
+      const error42703 = new Error('column "attempts" does not exist');
+      (error42703 as any).code = "42703";
+
+      const oldDate = new Date(Date.now() - 60_000);
+      db.processingJob.findMany
+        .mockRejectedValueOnce(error42703)
+        .mockResolvedValueOnce([
+          {
+            id: "job-unmigrated-1",
+            userId: "u1",
+            materialId: null,
+            type: "DOCUMENT_EXTRACTION",
+            status: "QUEUED",
+            createdAt: oldDate,
+            startedAt: null,
+          },
+        ]);
+      db.processingJob.updateMany.mockResolvedValueOnce({ count: 1 });
+      db.material.findMany.mockResolvedValueOnce([]);
+
+      const summary = await reconcileStrandedProcessingJobs();
+      expect(summary.scannedJobs).toBe(1);
+      expect(summary.requeuedJobs).toBe(1);
+      expect(summary.requeuedJobIds).toContain("job-unmigrated-1");
+      expect(db.processingJob.findMany).toHaveBeenCalledTimes(2);
+      const findCalls = db.processingJob.findMany.mock.calls;
+      expect(findCalls[1]?.[0]?.select).not.toHaveProperty("attempts");
+    });
+
+    it("handles PostgreSQL error 42703 on updateMany by retrying without attempts column", async () => {
+      const error42703 = new Error('column "attempts" does not exist');
+      (error42703 as any).code = "42703";
+
+      const oldDate = new Date(Date.now() - 60_000);
+      db.processingJob.findMany.mockResolvedValueOnce([
+        {
+          id: "job-unmigrated-update",
+          userId: "u1",
+          materialId: null,
+          type: "DOCUMENT_EXTRACTION",
+          status: "QUEUED",
+          createdAt: oldDate,
+          startedAt: null,
+        },
+      ]);
+      // First updateMany throws 42703, second fallback updateMany succeeds
+      db.processingJob.updateMany
+        .mockRejectedValueOnce(error42703)
+        .mockResolvedValueOnce({ count: 1 });
+      db.material.findMany.mockResolvedValueOnce([]);
+
+      const summary = await reconcileStrandedProcessingJobs();
+      expect(summary.requeuedJobs).toBe(1);
+      expect(summary.requeuedJobIds).toContain("job-unmigrated-update");
+      expect(db.processingJob.updateMany).toHaveBeenCalledTimes(2);
+      const updateCalls = db.processingJob.updateMany.mock.calls;
+      expect(updateCalls[1]?.[0]?.where).not.toHaveProperty("attempts");
+    });
   });
 
   describe("Crash-Safe Google Docs Initial Export across Process Restart (LIM-18 Part 2)", () => {

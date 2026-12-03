@@ -3,6 +3,7 @@ import { getSessionUser, getAccessibleAIScope, NotAuthorizedError } from "@/lib/
 import { aiScopeQuerySchema } from "@/lib/validation/ai";
 import { getStudyProgress } from "@/lib/study-progress";
 import { zodError, UNAUTHORIZED, FORBIDDEN } from "@/lib/api-response";
+import { getUserPlanLimits } from "@/lib/plans";
 
 /**
  * Phase 8.5 — one canonical progress endpoint, following the same
@@ -39,9 +40,46 @@ export async function GET(req: Request) {
   try {
     const scope = hasScopeInput ? await getAccessibleAIScope(parsed.data, user.id) : undefined;
 
-    const progress = await getStudyProgress(user.id, scope);
+    const [progress, limits] = await Promise.all([
+      getStudyProgress(user.id, scope),
+      getUserPlanLimits(user.id).catch(() => null),
+    ]);
+    const analyticsTier = limits?.learningAnalyticsTier ?? "BASIC";
 
-    return NextResponse.json(progress);
+    if (analyticsTier === "BASIC") {
+      return NextResponse.json({
+        analyticsTier,
+        ...(progress.quizzes
+          ? {
+              quizzes: {
+                ...progress.quizzes,
+                history: Array.isArray(progress.quizzes.history)
+                  ? progress.quizzes.history.slice(0, 5)
+                  : progress.quizzes.history,
+              },
+            }
+          : {}),
+        tutor: progress.tutor,
+        ...(progress.flashcards
+          ? {
+              flashcards: {
+                totalDecks: progress.flashcards.totalDecks,
+                totalCards: progress.flashcards.totalCards,
+                cardsStudied: progress.flashcards.cardsStudied,
+                reviewsCompleted: progress.flashcards.reviewsCompleted,
+                dueCount: progress.flashcards.dueCount,
+                accuracyPercent: progress.flashcards.accuracyPercent,
+                lastReviewedAt: progress.flashcards.lastReviewedAt,
+              },
+            }
+          : {}),
+      });
+    }
+
+    return NextResponse.json({
+      analyticsTier,
+      ...progress,
+    });
   } catch (err) {
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
     throw err;

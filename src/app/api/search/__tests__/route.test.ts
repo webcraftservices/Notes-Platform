@@ -29,9 +29,37 @@ const mockResolveUserSearchScope = vi.hoisted(() => vi.fn());
 const mockExecuteLexicalSearch = vi.hoisted(() => vi.fn());
 const mockExecuteVectorSearch = vi.hoisted(() => vi.fn());
 const mockLogServerError = vi.hoisted(() => vi.fn());
+const mockReserveQuota = vi.hoisted(() => vi.fn().mockResolvedValue({ id: "res-search-1" }));
+const mockFinalizeReservation = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockReleaseReservation = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+
+vi.mock("@/lib/billing/entitlements", () => ({
+  EntitlementQuotaExceededError: class EntitlementQuotaExceededError extends Error {
+    readonly status = 429;
+    readonly code = "QUOTA_EXCEEDED";
+    constructor(
+      public readonly resourceType: string,
+      public readonly available: number,
+      public readonly required: number,
+      public readonly canonicalPlan: string,
+      message = "Quota exceeded"
+    ) {
+      super(message);
+    }
+  },
+  reserveQuota: mockReserveQuota,
+  finalizeReservation: mockFinalizeReservation,
+  releaseReservation: mockReleaseReservation,
+}));
 
 vi.mock("@/lib/access", () => ({
   getSessionUser: mockGetSessionUser,
+  NotAuthorizedError: class NotAuthorizedError extends Error {
+    constructor() {
+      super("Not authorized");
+      this.name = "NotAuthorizedError";
+    }
+  },
 }));
 
 vi.mock("@/lib/search/search-access", () => ({
@@ -154,6 +182,9 @@ describe("GET /api/search Route Handler", () => {
     mockResolveUserSearchScope.mockResolvedValue(aliceScope);
     mockExecuteLexicalSearch.mockResolvedValue([createMockLexicalHit()]);
     mockExecuteVectorSearch.mockResolvedValue([createMockVectorHit()]);
+    mockReserveQuota.mockResolvedValue({ id: "res-search-1" });
+    mockFinalizeReservation.mockResolvedValue(undefined);
+    mockReleaseReservation.mockResolvedValue(undefined);
   });
 
   // =========================================================================

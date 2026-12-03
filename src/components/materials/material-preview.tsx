@@ -13,7 +13,8 @@ import { LinkViewer } from "@/components/materials/link-viewer";
 import { GoogleDocViewer } from "@/components/materials/google-doc-viewer";
 import { PresentationViewer } from "@/components/materials/presentation-viewer";
 import { DocumentViewer } from "@/components/materials/document-viewer";
-import { getMaterialLabel } from "@/lib/material-style";
+import { getMaterialDisplayLabel, getMaterialLabel } from "@/lib/material-style";
+import { isSpreadsheetMimeType } from "@/lib/mime";
 
 export function MaterialPreview({
   material,
@@ -140,7 +141,21 @@ export function MaterialPreview({
     case "PDF":
       return <PdfViewer src={readUrl} title={material.title} page={page} />;
     case "IMAGE":
-      return <ImageViewer src={readUrl} alt={material.title} />;
+      return (
+        <div className="space-y-4">
+          <ImageViewer src={readUrl} alt={material.title} />
+          {currentMaterial.extractedText && currentMaterial.extractedText.trim().length > 0 && (
+            <div className="card p-4">
+              <p className="mb-2 font-mono text-[11px] font-medium uppercase tracking-wide text-ink-faint dark:text-white/40">
+                Extracted OCR Text
+              </p>
+              <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-ink dark:text-white/85">
+                {currentMaterial.extractedText}
+              </pre>
+            </div>
+          )}
+        </div>
+      );
     case "AUDIO":
       return (
         <AudioPlayer src={readUrl} title={material.title} fallbackDurationSeconds={material.durationSeconds} />
@@ -153,6 +168,22 @@ export function MaterialPreview({
       return <DocumentViewer materialId={material.id} src={readUrl} title={material.title} />;
     case "TEXT":
       return <TextViewer src={readUrl} />;
+    case "OTHER":
+      if (isSpreadsheetMimeType(currentMaterial.mimeType) && currentMaterial.extractedText) {
+        return (
+          <div className="card max-h-[75vh] overflow-auto p-6">
+            <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-ink dark:text-white/90">
+              {currentMaterial.extractedText}
+            </pre>
+          </div>
+        );
+      }
+      return (
+        <UnsupportedPreview
+          materialId={material.id}
+          label={getMaterialDisplayLabel(material.type, material.mimeType, material.originalFilename)}
+        />
+      );
     default:
       return <UnsupportedPreview materialId={material.id} label={getMaterialLabel(material.type)} />;
   }

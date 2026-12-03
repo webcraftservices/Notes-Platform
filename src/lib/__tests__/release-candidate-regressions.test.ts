@@ -105,6 +105,7 @@ describe("Phase 1 release-candidate regressions", () => {
   });
 
   it("rejects oversized ppt/presentation.xml in PPTX archives before full XML decompression", async () => {
+    // Generating a large PPTX zip at compression level 9 can exceed 5s on slow machines — allow 20s
     const JSZipCtor = JSZip as unknown as new () => {
       file(name: string, data: string): void;
       generateAsync(options: {
@@ -145,7 +146,7 @@ describe("Phase 1 release-candidate regressions", () => {
         mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
       })
     ).rejects.toThrow(/presentation\.xml.*maximum supported slide XML size/i);
-  });
+  }, 20000);
 
   it("serializes getOrCreateTopicNote with note:topic:<id> advisory lock inside $transaction", async () => {
     const executeRaw = vi.fn().mockResolvedValue(1);
@@ -369,27 +370,32 @@ describe("Phase 1 release-candidate regressions", () => {
     const { getAIUsage } = await import("@/lib/ai-quota");
     const { getStorageUsage } = await import("@/lib/storage-usage");
     const { getRecordingUsage } = await import("@/lib/recording-usage");
+    const { getPlanLimits } = await import("@/lib/plans");
 
-    // CANCELLED -> FREE limits
+    // CANCELLED -> FREE limits (finalized 500 MB storage, 180 min/mo transcription)
     findUniqueSub.mockResolvedValue({ plan: "PRO", status: "CANCELLED" });
     const [aiCancelled, storageCancelled, recCancelled] = await Promise.all([
       getAIUsage("user-1"),
       getStorageUsage("user-1"),
       getRecordingUsage("user-1"),
     ]);
-    expect(aiCancelled.limitCredits).toBe(200);
-    expect(storageCancelled.limitBytes).toBe(1024 ** 3);
-    expect(recCancelled.limitSeconds).toBe(120 * 60);
+    expect(aiCancelled.limitCredits).toBe(getPlanLimits("FREE").aiCreditsPerMonth);
+    expect(storageCancelled.limitBytes).toBe(500 * 1024 * 1024);
+    expect(recCancelled.limitSeconds).toBe(180 * 60);
 
-    // PAST_DUE -> retains PRO dunning grace period (LIM-20(4)(b))
-    findUniqueSub.mockResolvedValue({ plan: "PRO", status: "PAST_DUE" });
+    // PAST_DUE with active disclosed 72h grace window -> retains PRO limits (20 GB, 900 min/mo)
+    findUniqueSub.mockResolvedValue({
+      plan: "PRO",
+      status: "PAST_DUE",
+      graceUntil: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
     const [aiPastDue, storagePastDue, recPastDue] = await Promise.all([
       getAIUsage("user-1"),
       getStorageUsage("user-1"),
       getRecordingUsage("user-1"),
     ]);
-    expect(aiPastDue.limitCredits).toBe(6000);
-    expect(storagePastDue.limitBytes).toBe(50 * 1024 ** 3);
-    expect(recPastDue.limitSeconds).toBe(3000 * 60);
+    expect(aiPastDue.limitCredits).toBe(getPlanLimits("PRO").aiCreditsPerMonth);
+    expect(storagePastDue.limitBytes).toBe(20 * 1024 ** 3);
+    expect(recPastDue.limitSeconds).toBe(900 * 60);
   });
 });

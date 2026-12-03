@@ -5,6 +5,21 @@ import { sendDatadogMetric } from "@/lib/observability/datadog";
 import { sendAzureMonitorMetric } from "@/lib/observability/azure-monitor";
 import { getStorageService } from "@/lib/services/storage";
 import { hasStrictIsolatedTestDb } from "@/lib/testing/isolated-db-guard";
+import {
+  hasOrphanStorageCleanupTable,
+  isMissingSchemaTableError,
+  markSchemaCapability,
+} from "@/lib/schema-compat";
+
+let warnedMissingOrphanCleanupTable = false;
+
+function warnMissingOrphanCleanupTableOnce(): void {
+  if (warnedMissingOrphanCleanupTable) return;
+  warnedMissingOrphanCleanupTable = true;
+  console.warn(
+    "[storage-cleanup] OrphanStorageCleanup table is missing in the connected database; falling back to bounded in-memory tracking until migration phase2_durable_storage_cleanup is applied."
+  );
+}
 
 export type OrphanCleanupStatus = "PENDING" | "EXHAUSTED";
 
@@ -235,6 +250,21 @@ function recordOrphanCleanupFailureInMemory(
   return { exhausted, attempts };
 }
 
+async function getOrphanCleanupDbAvailable(): Promise<OrphanCleanupDbDelegate | null> {
+  const delegate = getOrphanCleanupDb();
+  if (!delegate) return null;
+  try {
+    const exists = await hasOrphanStorageCleanupTable();
+    if (!exists) {
+      warnMissingOrphanCleanupTableOnce();
+      return null;
+    }
+    return delegate;
+  } catch {
+    return delegate;
+  }
+}
+
 async function persistOrphanCleanupFailure(entry: {
   storageKey: string;
   route: string;
@@ -247,7 +277,7 @@ async function persistOrphanCleanupFailure(entry: {
 }): Promise<{ persistedInDb: boolean; exhausted: boolean; attempts: number }> {
   const nowMs = Date.now();
   const now = new Date(nowMs);
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
 
   if (delegate && typeof delegate.upsert === "function") {
     try {
@@ -317,24 +347,29 @@ async function persistOrphanCleanupFailure(entry: {
 
       return { persistedInDb: true, exhausted, attempts: nextAttempts };
     } catch (dbErr) {
-      logServerError(
-        {
-          route: entry.route,
-          op: `${entry.op}:persist-orphan-db-fallback`,
-          storageKey: entry.storageKey,
-          materialId: entry.materialId,
-          userId: entry.userId,
-        },
-        dbErr
-      );
-      if (process.env.NODE_ENV === "production") {
-        void sendDatadogMetric("storage.cleanup.db_persistence_failures", 1, {
-          type: "count",
-          tags: [`op:${entry.op}`],
-        });
-        void sendAzureMonitorMetric("storage.cleanup.db_persistence_failures", 1, {
-          properties: { op: entry.op, route: entry.route, storageKey: entry.storageKey },
-        });
+      if (isMissingSchemaTableError(dbErr, "OrphanStorageCleanup")) {
+        markSchemaCapability("orphanStorageCleanupTable", false);
+        warnMissingOrphanCleanupTableOnce();
+      } else {
+        logServerError(
+          {
+            route: entry.route,
+            op: `${entry.op}:persist-orphan-db-fallback`,
+            storageKey: entry.storageKey,
+            materialId: entry.materialId,
+            userId: entry.userId,
+          },
+          dbErr
+        );
+        if (process.env.NODE_ENV === "production") {
+          void sendDatadogMetric("storage.cleanup.db_persistence_failures", 1, {
+            type: "count",
+            tags: [`op:${entry.op}`],
+          });
+          void sendAzureMonitorMetric("storage.cleanup.db_persistence_failures", 1, {
+            properties: { op: entry.op, route: entry.route, storageKey: entry.storageKey },
+          });
+        }
       }
     }
   }
@@ -362,7 +397,7 @@ export async function clearOrphanCleanupRecord(storageKey: string, claimToken?: 
     return false;
   }
 
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
   let dbCleared = false;
 
   if (delegate && typeof delegate.deleteMany === "function") {
@@ -510,7 +545,7 @@ export async function getDurableOrphanStorageCleanups(options: {
   const limit = options.limit ?? 500;
   const byKey = new Map<string, StorageCleanupFailureRecord>();
 
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
   if (delegate && typeof delegate.findMany === "function") {
     try {
       const rows = await delegate.findMany({
@@ -538,6 +573,7 @@ export async function getDurableOrphanStorageCleanups(options: {
 
 export function _resetPendingOrphanStorageCleanupsForTesting(): void {
   pendingOrphanCleanups.clear();
+  warnedMissingOrphanCleanupTable = false;
 }
 
 /**
@@ -556,7 +592,7 @@ export async function claimOrphanStorageCleanup(
   const now = new Date(nowMs);
   const claimExpiresAt = new Date(nowMs + claimDurationMs);
   const claimToken = customToken ?? `${workerId}:${randomUUID()}`;
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
 
   if (delegate && typeof delegate.updateMany === "function") {
     try {
@@ -621,7 +657,7 @@ export async function renewOrphanStorageCleanupClaim(
   const nowMs = Date.now();
   const now = new Date(nowMs);
   const newExpiresAt = new Date(nowMs + claimDurationMs);
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
 
   if (delegate && typeof delegate.updateMany === "function") {
     try {
@@ -683,7 +719,7 @@ export async function releaseOrphanStorageCleanupClaim(
 
   const nowMs = Date.now();
   const now = new Date(nowMs);
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
 
   if (delegate) {
     try {
@@ -780,7 +816,7 @@ export async function resetExhaustedOrphanStorageCleanup(
   options: { maxAttempts?: number } = {}
 ): Promise<boolean> {
   const now = new Date();
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
   let resetInDb = false;
 
   if (delegate && typeof delegate.updateMany === "function") {
@@ -812,6 +848,7 @@ export async function resetExhaustedOrphanStorageCleanup(
     inMem.claimedAt = null;
     inMem.claimExpiresAt = null;
     inMem.claimedBy = null;
+    inMem.claimToken = null;
     if (options.maxAttempts) inMem.maxAttempts = options.maxAttempts;
     return true;
   }
@@ -1132,7 +1169,7 @@ export async function retryPendingOrphanStorageCleanups(
   const claimDurationMs = options.claimDurationMs ?? DEFAULT_CLEANUP_CLAIM_TIMEOUT_MS;
   const dueByKey = new Map<string, StorageCleanupFailureRecord>();
 
-  const delegate = getOrphanCleanupDb();
+  const delegate = await getOrphanCleanupDbAvailable();
   if (delegate && typeof delegate.findMany === "function") {
     try {
       const dbRows = await delegate.findMany({

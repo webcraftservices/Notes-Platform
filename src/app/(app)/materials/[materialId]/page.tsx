@@ -1,6 +1,7 @@
 import { requireUser, requireMaterial } from "@/lib/access";
 import { db } from "@/lib/db";
 import { getStorageService } from "@/lib/services/storage";
+import { PROCESSING_JOB_BASE_SELECT } from "@/lib/schema-compat";
 import { Topbar } from "@/components/shell/topbar";
 import { Breadcrumbs } from "@/components/shell/breadcrumbs";
 import { MaterialPreview } from "@/components/materials/material-preview";
@@ -49,6 +50,7 @@ export default async function MaterialDetailPage({
       ? db.processingJob.findFirst({
           where: { materialId: material.id, type: "TRANSCRIPTION" },
           orderBy: { createdAt: "desc" },
+          select: PROCESSING_JOB_BASE_SELECT,
         })
       : null,
   ]);
@@ -78,7 +80,7 @@ export default async function MaterialDetailPage({
           ]}
         />
       </Topbar>
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
         <div className="mx-auto grid max-w-5xl grid-cols-1 gap-6 lg:grid-cols-[1fr_280px]">
           <div>
             <h1 className="mb-4 font-display text-xl font-semibold text-ink dark:text-white">

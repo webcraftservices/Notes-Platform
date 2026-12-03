@@ -16,7 +16,7 @@ export function GroupCard({ group }: { group: GroupCardData }) {
   const initials = getGroupInitials(group.name);
 
   return (
-    <Link href={`/groups/${group.id}`} className="card group block p-5 transition-shadow hover:shadow-panel">
+    <Link href={`/groups/${group.id}`} className="card card-hover group block p-5">
       <div className="flex items-start justify-between">
         <div className={`flex h-9 w-9 items-center justify-center rounded ${palette.bg}`}>
           <span className={`text-xs font-semibold ${palette.text}`}>{initials}</span>

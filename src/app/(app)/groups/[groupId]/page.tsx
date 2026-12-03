@@ -14,9 +14,9 @@ export default async function GroupDetailPage({ params }: { params: { groupId: s
   // 404 the rest of the app already uses for Subjects/Chapters/Topics, so
   // a non-member can't tell a real group apart from a nonexistent one.
   const group = await requireGroup(params.groupId, user.id);
-  // Guaranteed non-null: requireGroup() already 404'd if the caller
-  // weren't a member, so this membership row necessarily exists.
-  const role = (await getGroupRole(group.id, user.id))!;
+  // Fallback to MEMBER if membership row was concurrently modified
+  const groupRole = await getGroupRole(group.id, user.id);
+  const role = groupRole ?? "MEMBER";
   const canManage = roleMeetsMinimum(role, "ADMIN");
 
   const members = await db.groupMember.findMany({
@@ -82,7 +82,7 @@ export default async function GroupDetailPage({ params }: { params: { groupId: s
       >
         <Breadcrumbs trail={[{ label: "Groups", href: "/groups" }, { label: group.name }]} />
       </Topbar>
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
         <div className="mx-auto max-w-4xl">
           <GroupTabs
             groupId={group.id}

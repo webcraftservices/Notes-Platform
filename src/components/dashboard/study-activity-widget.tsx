@@ -29,9 +29,17 @@ export function StudyActivityWidget({ progress }: { progress: StudyProgress }) {
   }
 
   const candidateDates: Date[] = [];
-  if (quizzes.latest?.completedAt) candidateDates.push(new Date(quizzes.latest.completedAt));
-  if (tutor.lastActiveAt) candidateDates.push(new Date(tutor.lastActiveAt));
-  if (flashcards?.lastReviewedAt) candidateDates.push(new Date(flashcards.lastReviewedAt));
+  const pushIfValid = (dateVal?: string | Date | null) => {
+    if (!dateVal) return;
+    const d = new Date(dateVal);
+    if (!isNaN(d.getTime())) {
+      candidateDates.push(d);
+    }
+  };
+
+  pushIfValid(quizzes.latest?.completedAt);
+  pushIfValid(tutor.lastActiveAt);
+  pushIfValid(flashcards?.lastReviewedAt);
 
   const lastStudied =
     candidateDates.length > 0
@@ -39,18 +47,24 @@ export function StudyActivityWidget({ progress }: { progress: StudyProgress }) {
       : null;
 
   return (
-    <div className="card grid grid-cols-2 gap-5 p-5 sm:grid-cols-4">
+    <div data-testid="study-activity-widget" className="card grid grid-cols-2 gap-4 p-5">
       {(flashcardReviews > 0 || (flashcards?.totalCards ?? 0) > 0) && flashcards && (
         <>
-          <div>
-            <div className="text-xs text-ink-faint dark:text-white/30">Flashcard reviews</div>
-            <div className="mt-0.5 text-lg font-semibold text-ink dark:text-white">
+          <div data-testid="stat-card" className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs text-ink-faint dark:text-white/40">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+              Flashcard reviews
+            </div>
+            <div className="text-xl font-bold text-ink dark:text-white">
               {flashcardReviews}
             </div>
           </div>
-          <div>
-            <div className="text-xs text-ink-faint dark:text-white/30">Cards due today</div>
-            <div className="mt-0.5 text-lg font-semibold text-ink dark:text-white">
+          <div data-testid="stat-card" className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs text-ink-faint dark:text-white/40">
+              <span className="h-1.5 w-1.5 rounded-full bg-signal-danger" />
+              Cards due today
+            </div>
+            <div className="text-xl font-bold text-accent-strong">
               {flashcardDue}
             </div>
           </div>
@@ -58,25 +72,37 @@ export function StudyActivityWidget({ progress }: { progress: StudyProgress }) {
       )}
       {quizzes.attempts > 0 && (
         <>
-          <div>
-            <div className="text-xs text-ink-faint dark:text-white/30">Quiz attempts</div>
-            <div className="mt-0.5 text-lg font-semibold text-ink dark:text-white">{quizzes.attempts}</div>
+          <div data-testid="stat-card" className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs text-ink-faint dark:text-white/40">
+              <span className="h-1.5 w-1.5 rounded-full bg-signal-info" />
+              Quiz attempts
+            </div>
+            <div className="text-xl font-bold text-ink dark:text-white">{quizzes.attempts}</div>
           </div>
-          <div>
-            <div className="text-xs text-ink-faint dark:text-white/30">Average score</div>
-            <div className="mt-0.5 text-lg font-semibold text-ink dark:text-white">{quizzes.averageScore}%</div>
+          <div data-testid="stat-card" className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs text-ink-faint dark:text-white/40">
+              <span className="h-1.5 w-1.5 rounded-full bg-signal-success" />
+              Average score
+            </div>
+            <div className="text-xl font-bold text-signal-success">{quizzes.averageScore}%</div>
           </div>
         </>
       )}
       {tutor.sessions > 0 && (
-        <div>
-          <div className="text-xs text-ink-faint dark:text-white/30">Tutor sessions</div>
-          <div className="mt-0.5 text-lg font-semibold text-ink dark:text-white">{tutor.sessions}</div>
+        <div data-testid="stat-card" className="space-y-1">
+          <div className="flex items-center gap-1.5 text-xs text-ink-faint dark:text-white/40">
+            <span className="h-1.5 w-1.5 rounded-full bg-purple-500" />
+            Tutor sessions
+          </div>
+          <div className="text-xl font-bold text-ink dark:text-white">{tutor.sessions}</div>
         </div>
       )}
-      <div>
-        <div className="text-xs text-ink-faint dark:text-white/30">Last studied</div>
-        <div className="mt-0.5 text-lg font-semibold text-ink dark:text-white">
+      <div data-testid="stat-card" className="space-y-1">
+        <div className="flex items-center gap-1.5 text-xs text-ink-faint dark:text-white/40">
+          <span className="h-1.5 w-1.5 rounded-full bg-ink-faint/60" />
+          Last studied
+        </div>
+        <div className="text-xl font-bold text-ink dark:text-white">
           {lastStudied ? formatDistanceToNow(lastStudied, { addSuffix: true }) : "—"}
         </div>
       </div>

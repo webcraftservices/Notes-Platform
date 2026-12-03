@@ -36,9 +36,11 @@ describe("Worker Graceful Shutdown & Prisma Lifecycle Resilience", () => {
 
     vi.doMock("@/lib/queue/worker", () => ({
       checkQueueHealth: vi.fn(),
+      getActiveJobIds: () => [],
       getWorkerInstanceId: () => "test-worker",
       isWorkerDraining: () => false,
       isWorkerRedisReady: () => false,
+      releaseIncompleteActiveJobsOnShutdown: vi.fn().mockResolvedValue(0),
       startMaintenanceSchedulers: vi.fn(),
       startProcessingWorker: vi.fn().mockResolvedValue(null),
       stopProcessingWorker: stopWorkerSpy,
@@ -79,9 +81,11 @@ describe("Worker Graceful Shutdown & Prisma Lifecycle Resilience", () => {
 
     vi.doMock("@/lib/queue/worker", () => ({
       checkQueueHealth: vi.fn(),
+      getActiveJobIds: () => [],
       getWorkerInstanceId: () => "test-worker",
       isWorkerDraining: () => false,
       isWorkerRedisReady: () => false,
+      releaseIncompleteActiveJobsOnShutdown: vi.fn().mockResolvedValue(0),
       startMaintenanceSchedulers: vi.fn(),
       startProcessingWorker: vi.fn().mockResolvedValue(null),
       stopProcessingWorker: stopWorkerSpy,
@@ -122,9 +126,11 @@ describe("Worker Graceful Shutdown & Prisma Lifecycle Resilience", () => {
 
     vi.doMock("@/lib/queue/worker", () => ({
       checkQueueHealth: vi.fn(),
+      getActiveJobIds: () => [],
       getWorkerInstanceId: () => "test-worker",
       isWorkerDraining: () => false,
       isWorkerRedisReady: () => false,
+      releaseIncompleteActiveJobsOnShutdown: vi.fn().mockResolvedValue(0),
       startMaintenanceSchedulers: vi.fn(),
       startProcessingWorker: vi.fn().mockResolvedValue(null),
       stopProcessingWorker: vi.fn().mockResolvedValue(undefined),
@@ -166,9 +172,11 @@ describe("Worker Graceful Shutdown & Prisma Lifecycle Resilience", () => {
 
     vi.doMock("@/lib/queue/worker", () => ({
       checkQueueHealth: vi.fn(),
+      getActiveJobIds: () => [],
       getWorkerInstanceId: () => "test-worker",
       isWorkerDraining: () => false,
       isWorkerRedisReady: () => false,
+      releaseIncompleteActiveJobsOnShutdown: vi.fn().mockResolvedValue(0),
       startMaintenanceSchedulers: vi.fn(),
       startProcessingWorker: vi.fn().mockResolvedValue(null),
       stopProcessingWorker: stopWorkerSpy,
@@ -191,5 +199,52 @@ describe("Worker Graceful Shutdown & Prisma Lifecycle Resilience", () => {
       expect.objectContaining({ event: "shutdown_worker_stop_error" }),
       stopError
     );
+  });
+
+  it("releases incomplete active jobs when getActiveJobIds() is non-empty during shutdown", async () => {
+    const releaseSpy = vi.fn().mockResolvedValue(2);
+
+    vi.doMock("@/lib/cloud/key-vault", () => ({
+      hydrateEnvFromAzureKeyVault: vi.fn().mockResolvedValue({ attempted: false }),
+    }));
+
+    vi.doMock("@/lib/db", () => ({
+      db: {
+        $queryRaw: vi.fn().mockResolvedValue([{ "?column?": 1 }]),
+        $disconnect: vi.fn().mockResolvedValue(undefined),
+      },
+    }));
+
+    vi.doMock("@/lib/queue/worker", () => ({
+      checkQueueHealth: vi.fn(),
+      getActiveJobIds: () => ["job-1", "job-2"],
+      getWorkerInstanceId: () => "test-worker",
+      isWorkerDraining: () => false,
+      isWorkerRedisReady: () => false,
+      releaseIncompleteActiveJobsOnShutdown: releaseSpy,
+      startMaintenanceSchedulers: vi.fn(),
+      startProcessingWorker: vi.fn().mockResolvedValue(null),
+      stopProcessingWorker: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    const logSpy = vi.fn();
+    vi.doMock("@/lib/queue/logger", () => ({
+      logRuntimeEvent: logSpy,
+    }));
+
+    const { runStandaloneWorker } = await import("@/workers/index");
+    const { shutdown } = await runStandaloneWorker();
+
+    await shutdown("SIGTERM", 0);
+
+    expect(releaseSpy).toHaveBeenCalledTimes(1);
+    expect(logSpy).toHaveBeenCalledWith(
+      "warn",
+      expect.objectContaining({
+        event: "shutdown_uncompleted_jobs_detected_after_stop",
+        activeJobIds: ["job-1", "job-2"],
+      })
+    );
+    expect(exitSpy).toHaveBeenCalledWith(0);
   });
 });

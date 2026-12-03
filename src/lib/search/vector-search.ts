@@ -12,6 +12,27 @@ import type { EmbeddingService } from "@/lib/services/interfaces";
 import { recordAIUsage } from "@/lib/ai-usage";
 import type { UserSearchScope } from "./search-access";
 
+export const DEFAULT_VECTOR_MIN_SIMILARITY = 0.0;
+
+/**
+ * Resolves the effective minimum cosine similarity score for vector retrieval.
+ * Prioritizes explicit per-call param, falls back to SEARCH_VECTOR_MIN_SIMILARITY
+ * environment variable, and defaults to 0.0 (backward compatible).
+ */
+export function resolveVectorMinSimilarity(explicit?: number): number {
+  if (typeof explicit === "number" && !Number.isNaN(explicit)) {
+    return Math.max(0.0, Math.min(1.0, explicit));
+  }
+  const envVal = process.env.SEARCH_VECTOR_MIN_SIMILARITY;
+  if (envVal) {
+    const parsed = parseFloat(envVal);
+    if (!Number.isNaN(parsed)) {
+      return Math.max(0.0, Math.min(1.0, parsed));
+    }
+  }
+  return DEFAULT_VECTOR_MIN_SIMILARITY;
+}
+
 export interface RawVectorHit {
   chunkId: string;
   entityId: string;
@@ -125,7 +146,8 @@ async function searchMaterialChunks(
   params: VectorSearchParams,
   limit: number
 ): Promise<RawVectorHit[]> {
-  const { scope, subjectId, chapterId, topicId, groupId, minSimilarity = 0.0 } = params;
+  const { scope, subjectId, chapterId, topicId, groupId } = params;
+  const minSimilarity = resolveVectorMinSimilarity(params.minSimilarity);
   const activeGroupIds = scope.activeGroupIds ?? [];
 
   const rows = await db.$queryRaw<
@@ -220,7 +242,8 @@ async function searchNoteChunks(
   params: VectorSearchParams,
   limit: number
 ): Promise<RawVectorHit[]> {
-  const { scope, subjectId, chapterId, topicId, groupId, minSimilarity = 0.0 } = params;
+  const { scope, subjectId, chapterId, topicId, groupId } = params;
+  const minSimilarity = resolveVectorMinSimilarity(params.minSimilarity);
   const activeGroupIds = scope.activeGroupIds ?? [];
 
   const rows = await db.$queryRaw<

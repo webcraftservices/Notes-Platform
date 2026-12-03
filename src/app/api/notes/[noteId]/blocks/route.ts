@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { hasNoteExternalRefColumn } from "@/lib/schema-compat";
 import {
   getSessionUser,
   getAccessibleNote,
@@ -63,6 +64,7 @@ export async function PUT(req: Request, { params }: { params: { noteId: string }
     const incoming = parsed.data.blocks;
     const plainText = buildNotePlainText(note.title, incoming);
 
+    const includeExternalRef = await hasNoteExternalRefColumn();
     const fallbackGroupId = note.topic?.chapter?.subject?.groupId ?? null;
     const outcome = await db.$transaction(async (tx) => {
       const txAny = tx as unknown as {
@@ -96,10 +98,19 @@ export async function PUT(req: Request, { params }: { params: { noteId: string }
       }
 
       if (typeof txAny.note?.findUnique === "function") {
-        const fresh = await txAny.note.findUnique({
-          where: { id: note.id },
-          include: { topic: { include: { chapter: { include: { subject: true } } } } },
-        });
+        const fresh = includeExternalRef
+          ? await txAny.note.findUnique({
+              where: { id: note.id },
+              include: { topic: { include: { chapter: { include: { subject: true } } } } },
+            })
+          : await txAny.note.findUnique({
+              where: { id: note.id },
+              select: {
+                id: true,
+                deletedAt: true,
+                topic: { include: { chapter: { include: { subject: true } } } },
+              },
+            });
         if (
           !fresh ||
           fresh.deletedAt != null ||
@@ -211,7 +222,11 @@ export async function PUT(req: Request, { params }: { params: { noteId: string }
         });
       }
 
-      await tx.note.update({ where: { id: note.id }, data: { plainText } });
+      await tx.note.update({
+        where: { id: note.id },
+        data: { plainText },
+        ...(includeExternalRef ? {} : { select: { id: true } }),
+      });
       if (note.topicId) {
         await tx.topic.update({ where: { id: note.topicId }, data: {} });
       }

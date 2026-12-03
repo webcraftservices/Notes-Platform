@@ -1,5 +1,6 @@
 import type { SpeechService, TranscriptSegmentResult } from "./interfaces";
 import { ServiceNotConfiguredError } from "./interfaces";
+import { isPlaceholderCredential } from "@/lib/config/credential-hygiene";
 import { fetchWithTimeout, RequestTimeoutError } from "@/lib/fetch-timeout";
 
 const POLL_INTERVAL_MS = 3000;
@@ -167,9 +168,11 @@ function isTransientPollFailure(err: unknown): boolean {
 }
 
 export function createAssemblyAIService(): AssemblyAISpeechService {
-  const apiKey = process.env.ASSEMBLYAI_API_KEY;
-  if (!apiKey) {
-    throw new ServiceNotConfiguredError("AssemblyAI SpeechService", ["ASSEMBLYAI_API_KEY"]);
+  const apiKey = process.env.ASSEMBLYAI_API_KEY?.trim();
+  if (!apiKey || isPlaceholderCredential(apiKey)) {
+    throw new ServiceNotConfiguredError("AssemblyAI SpeechService", [
+      "ASSEMBLYAI_API_KEY (non-placeholder API key required)",
+    ]);
   }
   return new AssemblyAISpeechService(apiKey);
 }

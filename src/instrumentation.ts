@@ -74,31 +74,41 @@ export async function register(): Promise<void> {
     const runEmbeddedWorker = isEmbeddedWorkerEnabled();
     const runEmbeddedMaintenance = isEmbeddedMaintenanceEnabled();
 
-    if (!dedicatedWorker && runEmbeddedWorker) {
-      try {
-        const { recoverPersistedDocumentExtractionJobs } = await import("@/lib/document-extraction");
-        void recoverPersistedDocumentExtractionJobs(10, { source: "independent" });
-      } catch (err) {
-        console.error("[instrumentation] error registering document extraction recovery", err);
+    if (runEmbeddedWorker || runEmbeddedMaintenance) {
+      const { validateProviderConfiguration } = await import("@/lib/config/production-validation");
+      const providerValidation = validateProviderConfiguration();
+      if (!providerValidation.ok) {
+        const { logRuntimeEvent } = await import("@/lib/queue/logger");
+        logRuntimeEvent("error", {
+          service: "zenote-web",
+          event: "embedded_worker_skipped_invalid_provider_config",
+          source: "instrumentation",
+          message:
+            "[instrumentation] Skipping embedded worker & recovery due to invalid/placeholder provider configuration",
+          errorCount: providerValidation.errors.length,
+          errors: providerValidation.errors,
+        });
+        return;
       }
     }
 
-    if (runEmbeddedWorker || runEmbeddedMaintenance) {
+    if (runEmbeddedWorker) {
       try {
-        const { startProcessingWorker, startMaintenanceSchedulers } = await import(
-          "@/lib/queue/worker"
-        );
-        const worker = runEmbeddedWorker
-          ? await startProcessingWorker({
-              enableScheduledMaintenance: runEmbeddedMaintenance,
-            })
-          : null;
-        if (!worker && runEmbeddedMaintenance) {
-          startMaintenanceSchedulers({ runImmediateReconciliation: true });
-        }
+        const { startProcessingWorker } = await import("@/lib/queue/worker");
+        await startProcessingWorker({ enableScheduledMaintenance: false });
       } catch (err) {
-        console.error("[instrumentation] error starting background worker/schedulers", err);
+        console.error("[instrumentation] error starting embedded processing worker", err);
       }
+    }
+
+    if (runEmbeddedMaintenance || (!dedicatedWorker && runEmbeddedWorker)) {
+      const { runSequentialStartupRecovery } = await import("@/lib/queue/startup-recovery");
+      void runSequentialStartupRecovery({
+        runExtractionRecovery: !dedicatedWorker && runEmbeddedWorker,
+        runMaintenance: runEmbeddedMaintenance,
+      }).catch((err) => {
+        console.error("[instrumentation] error during sequential startup recovery", err);
+      });
     }
   }
 }

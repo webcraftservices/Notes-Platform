@@ -11,9 +11,22 @@ import { getOrCreateTopicNote } from "@/lib/notes";
 import { getAIService } from "@/lib/services/ai";
 import { AIGenerationFailedError } from "@/lib/services/interfaces";
 import { recordAIUsage } from "@/lib/ai-usage";
+import { finalizeReservation, releaseReservation } from "@/lib/billing/entitlements";
+import {
+  assertCostProtectionClear,
+  estimateAICostUsd,
+  recordProviderCostEvent,
+} from "@/lib/billing/cost-protection";
 import { NOTE_BLOCK_KIND_ORDER, EMPTY_TIPTAP_DOC } from "@/lib/note-block-style";
 import { buildNotePlainText } from "@/lib/search/tiptap-text";
 import { syncNoteSearchIndex } from "@/lib/search/note-embedding";
+import {
+  getSchemaCapabilityCachedOrDefault,
+  hasNoteExternalRefColumn,
+  hasProcessingJobQueueColumns,
+  NOTE_BASE_SELECT,
+  PROCESSING_JOB_BASE_SELECT,
+} from "@/lib/schema-compat";
 
 /**
  * Maximum character length of document text accepted for single-pass AI note generation.
@@ -21,6 +34,8 @@ import { syncNoteSearchIndex } from "@/lib/search/note-embedding";
  * ample context for entire lecture slide decks, long articles, and book chapters while
  * staying well within Gemini's 180-second timeout budget and candidate output limits.
  */
+import { isSpreadsheetMimeType } from "@/lib/mime";
+
 export const MAX_DOCUMENT_NOTE_GEN_CHARS = 200_000;
 
 export const SUPPORTED_NOTE_GEN_TYPES: ReadonlySet<MaterialType> = new Set([
@@ -30,7 +45,18 @@ export const SUPPORTED_NOTE_GEN_TYPES: ReadonlySet<MaterialType> = new Set([
   "DOCX",
   "PPTX",
   "GOOGLE_DOC",
+  "TEXT",
+  "IMAGE",
 ]);
+
+export function isNoteGenerationSupportedMaterial(material: {
+  type: MaterialType;
+  mimeType?: string | null;
+}): boolean {
+  if (SUPPORTED_NOTE_GEN_TYPES.has(material.type)) return true;
+  if (material.type === "OTHER" && isSpreadsheetMimeType(material.mimeType)) return true;
+  return false;
+}
 
 export interface ExtractedPageEntry {
   pageNumber: number;
@@ -113,11 +139,25 @@ export function formatDelimitedSourceText(
  * non-destructive action a user can undo via version history.
  */
 export async function runNoteGenerationJob(jobId: string): Promise<void> {
-  // Phase 9.4: see runTranscriptionJob — everything runs inside the try
-  // and `failJob` never throws.
+  let reservationId: string | null = null;
+  let jobUserId: string | null = null;
+  let aiProviderName: string | null = null;
+  let aiModelName: string | null = null;
+  let failedTokensIn: number | null = null;
+  let failedTokensOut: number | null = null;
+  const startedAtMs = Date.now();
+
   try {
-    const job: ProcessingJob | null = await db.processingJob.findUnique({ where: { id: jobId } });
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+    const job = (await db.processingJob.findUnique({
+      where: { id: jobId },
+      ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
+    })) as ProcessingJob | null;
     if (!job || job.type !== "AI_NOTE_GENERATION" || !job.materialId) return;
+    jobUserId = job.userId;
+    const jobMeta = (job.metadata as Record<string, unknown> | null) ?? null;
+    reservationId =
+      jobMeta && typeof jobMeta.reservationId === "string" ? jobMeta.reservationId : null;
     registerJobContext?.(job);
     if (!(await claimJob(jobId))) return;
 
@@ -141,12 +181,7 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
         throw new Error("This material doesn't have a ready transcript yet — transcribe it first.");
       }
       sourceText = transcript.fullText;
-    } else if (
-      material.type === "PDF" ||
-      material.type === "DOCX" ||
-      material.type === "PPTX" ||
-      material.type === "GOOGLE_DOC"
-    ) {
+    } else if (isNoteGenerationSupportedMaterial(material)) {
       sourceType = "document";
       const extracted = material.extractedText?.trim();
       if (!extracted) {
@@ -159,26 +194,33 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
       }
       sourceText = extracted;
 
-      if (material.type === "PDF" || material.type === "PPTX") {
-        const pages = parseExtractedPages(material.extractedPages);
-        if (pages) {
-          const unitType = material.type === "PDF" ? "page" : "slide";
-          const formatted = formatDelimitedSourceText(pages, unitType);
-          if (formatted.formattedText.length > 0) {
-            sourceText = formatted.formattedText;
-            sourceUnits = { unitType, availableUnits: formatted.availableUnits };
-          }
+      const pages = parseExtractedPages(material.extractedPages);
+      if (pages && (material.type === "PDF" || material.type === "PPTX" || material.type === "OTHER")) {
+        const unitType: "page" | "slide" = material.type === "PPTX" ? "slide" : "page";
+        const formatted = formatDelimitedSourceText(pages, unitType);
+        if (formatted.formattedText.length > 0) {
+          sourceText = formatted.formattedText;
+          sourceUnits = { unitType, availableUnits: formatted.availableUnits };
         }
       }
     } else {
       throw new Error(`AI note generation is not supported for ${material.type} materials.`);
     }
 
+    // Worker-side kill-switch check ensures already-queued jobs respect emergency pauses
+    await assertCostProtectionClear({
+      userId: job.userId,
+      controlKey: "EMERGENCY_DISABLE_AI",
+      operation: "ai-note-generation-worker",
+    });
+
     // Getting the service (and thus throwing ServiceNotConfiguredError if
     // no provider is wired up — always true in this phase) happens BEFORE
     // any note/block writes, so a misconfigured environment never leaves
     // behind partial generated content.
     const ai = getAIService();
+    aiProviderName = ai.providerName;
+    aiModelName = ai.modelName;
     let result;
     try {
       result = await ai.generateNotes({
@@ -192,6 +234,8 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
         genErr instanceof AIGenerationFailedError &&
         (typeof genErr.tokensInput === "number" || typeof genErr.tokensOutput === "number")
       ) {
+        failedTokensIn = genErr.tokensInput ?? null;
+        failedTokensOut = genErr.tokensOutput ?? null;
         try {
           await recordAIUsage({
             userId: job.userId,
@@ -260,6 +304,9 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
 
     let updatedNoteInfo: { noteId: string; plainText: string } | null = null;
 
+    // Warm Note schema capability before opening interactive transaction to avoid 25P02/deadlocks.
+    const includeExternalRef = await hasNoteExternalRefColumn();
+
     await db.$transaction(async (tx) => {
       const note = await getOrCreateTopicNote(topic, job.userId, { tx, deferIndexSync: true });
       if (!(await completeJobWithin(tx, jobId, material.id))) return;
@@ -305,6 +352,10 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
         data: newBlockRecords,
       });
 
+      const extRefSupported = getSchemaCapabilityCachedOrDefault(
+        "noteExternalRef",
+        includeExternalRef
+      );
       if (note.source === "MANUAL" && existingBlocks.length === 0) {
         await tx.note.update({
           where: { id: note.id },
@@ -312,9 +363,14 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
             source: "AI_GENERATED",
             templateKind: sourceType === "transcript" ? "lecture" : "study_guide",
           },
+          ...(extRefSupported ? {} : { select: NOTE_BASE_SELECT }),
         });
       } else {
-        await tx.note.update({ where: { id: note.id }, data: { source: "AI_ASSISTED" } });
+        await tx.note.update({
+          where: { id: note.id },
+          data: { source: "AI_ASSISTED" },
+          ...(extRefSupported ? {} : { select: NOTE_BASE_SELECT }),
+        });
       }
 
       const combinedBlocks = [
@@ -330,7 +386,11 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
         })),
       ];
       const plainText = buildNotePlainText(note.title ?? topic.name, combinedBlocks);
-      await tx.note.update({ where: { id: note.id }, data: { plainText } });
+      await tx.note.update({
+        where: { id: note.id },
+        data: { plainText },
+        ...(extRefSupported ? {} : { select: NOTE_BASE_SELECT }),
+      });
       updatedNoteInfo = { noteId: note.id, plainText };
     });
 
@@ -341,8 +401,78 @@ export async function runNoteGenerationJob(jobId: string): Promise<void> {
         workspaceId: material.workspaceId,
       });
     }
+
+    const estCost = estimateAICostUsd({
+      provider: ai.providerName,
+      model: ai.modelName,
+      tokensInput: result.tokensInput,
+      tokensOutput: result.tokensOutput,
+    });
+    if (reservationId) {
+      await finalizeReservation({
+        reservationId,
+        actualQuantity: 1,
+        provider: ai.providerName,
+        model: ai.modelName,
+        tokensInput: result.tokensInput ?? undefined,
+        tokensOutput: result.tokensOutput ?? undefined,
+        estimatedCostUsd: estCost,
+      }).catch(() => undefined);
+    }
+    await recordProviderCostEvent({
+      userId: job.userId,
+      resourceType: "AI_NOTE",
+      operation: "ai_note_generation",
+      provider: ai.providerName,
+      model: ai.modelName,
+      jobId: job.id,
+      reservationId,
+      tokensInput: result.tokensInput,
+      tokensOutput: result.tokensOutput,
+      durationMs: Date.now() - startedAtMs,
+      success: true,
+      estimatedCostUsd: estCost,
+    }).catch(() => undefined);
   } catch (err) {
     await failJob(jobId, "AI_NOTE_GENERATION", err, "AI note generation failed for an unknown reason.");
+    const hasProviderCost = typeof failedTokensIn === "number" || typeof failedTokensOut === "number";
+    const failedCost = hasProviderCost
+      ? estimateAICostUsd({
+          provider: aiProviderName ?? "gemini",
+          model: aiModelName,
+          tokensInput: failedTokensIn,
+          tokensOutput: failedTokensOut,
+        })
+      : 0;
+    if (reservationId) {
+      await releaseReservation({
+        reservationId,
+        reason: err instanceof Error ? err.message : "AI note generation failed",
+        providerCostIncurred: hasProviderCost,
+        provider: aiProviderName ?? undefined,
+        model: aiModelName ?? undefined,
+        tokensInput: failedTokensIn ?? undefined,
+        tokensOutput: failedTokensOut ?? undefined,
+        estimatedCostUsd: failedCost,
+      }).catch(() => undefined);
+    }
+    if (jobUserId && aiProviderName) {
+      await recordProviderCostEvent({
+        userId: jobUserId,
+        resourceType: "AI_NOTE",
+        operation: "ai_note_generation",
+        provider: aiProviderName,
+        model: aiModelName,
+        jobId,
+        reservationId,
+        tokensInput: failedTokensIn,
+        tokensOutput: failedTokensOut,
+        durationMs: Date.now() - startedAtMs,
+        success: false,
+        estimatedCostUsd: failedCost,
+        errorCategory: err instanceof Error ? err.name : "unknown",
+      }).catch(() => undefined);
+    }
   }
 }
 

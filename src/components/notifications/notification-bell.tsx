@@ -32,26 +32,74 @@ interface NotificationData {
  * rather than a half-built realtime layer. The dropdown itself fetches
  * the fuller list lazily, only when opened.
  */
+// Module-level cache to prevent redundant immediate fetches across internal navigations
+let cachedUnreadCount = 0;
+let lastUnreadFetchTime = 0;
+const UNREAD_CACHE_TTL_MS = 15_000;
+
+export function formatNotificationDistance(createdAt: string | Date | null | undefined): string {
+  if (!createdAt) return "recently";
+  try {
+    const d = new Date(createdAt);
+    return !isNaN(d.getTime()) ? formatDistanceToNow(d, { addSuffix: true }) : "recently";
+  } catch {
+    return "recently";
+  }
+}
+
 export function NotificationBell() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [unreadCount, setUnreadCount] = useState(cachedUnreadCount);
   const [notifications, setNotifications] = useState<NotificationData[] | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    async function pollUnreadCount() {
-      const res = await fetch("/api/notifications?unread=true").catch(() => null);
-      if (!res || !res.ok || cancelled) return;
-      const body = await res.json();
-      setUnreadCount(body.unreadCount ?? 0);
+    async function pollUnreadCount(force = false) {
+      try {
+        if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+
+        const now = Date.now();
+        if (!force && now - lastUnreadFetchTime < UNREAD_CACHE_TTL_MS) {
+          setUnreadCount(cachedUnreadCount);
+          return;
+        }
+
+        const res = await fetch("/api/notifications?unread=true").catch(() => null);
+        if (!res || !res.ok || cancelled) return;
+        const raw = await res.json().catch(() => null);
+        if (cancelled) return;
+        const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+        const count = typeof body.unreadCount === "number" ? body.unreadCount : 0;
+        cachedUnreadCount = count;
+        lastUnreadFetchTime = Date.now();
+        setUnreadCount(count);
+      } catch {
+        // Best-effort background polling must not emit unhandled rejections
+      }
     }
-    pollUnreadCount();
-    const interval = setInterval(pollUnreadCount, 30_000);
+
+    void pollUnreadCount();
+    const interval = setInterval(() => {
+      void pollUnreadCount(true);
+    }, 30_000);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        void pollUnreadCount();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
     return () => {
       cancelled = true;
       clearInterval(interval);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
     };
   }, []);
 
@@ -59,12 +107,25 @@ export function NotificationBell() {
     setOpen(next);
     if (next && notifications === null) {
       setLoading(true);
-      const res = await fetch("/api/notifications").catch(() => null);
-      setLoading(false);
-      if (!res || !res.ok) return;
-      const body = await res.json();
-      setNotifications(body.notifications);
-      setUnreadCount(body.unreadCount ?? 0);
+      try {
+        const res = await fetch("/api/notifications").catch(() => null);
+        if (!res || !res.ok) return;
+        const raw = await res.json().catch(() => null);
+        const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+        if (Array.isArray(body.notifications)) {
+          setNotifications(body.notifications as NotificationData[]);
+        } else {
+          setNotifications([]);
+        }
+        const count = typeof body.unreadCount === "number" ? body.unreadCount : 0;
+        cachedUnreadCount = count;
+        lastUnreadFetchTime = Date.now();
+        setUnreadCount(count);
+      } catch {
+        setNotifications([]);
+      } finally {
+        setLoading(false);
+      }
     }
   }
 
@@ -73,6 +134,8 @@ export function NotificationBell() {
       setNotifications((prev) =>
         prev?.map((n) => (n.id === notification.id ? { ...n, readAt: new Date().toISOString() } : n)) ?? null,
       );
+      cachedUnreadCount = Math.max(0, cachedUnreadCount - 1);
+      lastUnreadFetchTime = Date.now();
       setUnreadCount((count) => Math.max(0, count - 1));
       await fetch(`/api/notifications/${notification.id}`, {
         method: "PATCH",
@@ -109,27 +172,30 @@ export function NotificationBell() {
             </p>
           )}
           {!loading &&
-            notifications?.map((notification) => (
-              <button
-                key={notification.id}
-                onClick={() => handleClick(notification)}
-                className="flex w-full flex-col items-start gap-0.5 border-b border-line px-3 py-2.5 text-left transition-colors last:border-0 hover:bg-paper dark:border-line-dark dark:hover:bg-graphite-800"
-              >
-                <div className="flex w-full items-start gap-2">
-                  {!notification.readAt && (
-                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent-strong" />
-                  )}
-                  <p
-                    className={`min-w-0 flex-1 text-[13px] ${notification.readAt ? "text-ink-muted dark:text-white/60" : "font-medium text-ink dark:text-white"}`}
-                  >
-                    {notification.title}
+            notifications?.map((notification) => {
+              const formattedDistance = formatNotificationDistance(notification.createdAt);
+              return (
+                <button
+                  key={notification.id}
+                  onClick={() => handleClick(notification)}
+                  className="flex w-full flex-col items-start gap-0.5 border-b border-line px-3 py-2.5 text-left transition-colors last:border-0 hover:bg-paper dark:border-line-dark dark:hover:bg-graphite-800"
+                >
+                  <div className="flex w-full items-start gap-2">
+                    {!notification.readAt && (
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent-strong" />
+                    )}
+                    <p
+                      className={`min-w-0 flex-1 text-[13px] ${notification.readAt ? "text-ink-muted dark:text-white/60" : "font-medium text-ink dark:text-white"}`}
+                    >
+                      {notification.title}
+                    </p>
+                  </div>
+                  <p className="pl-3.5 text-xs text-ink-faint dark:text-white/40">
+                    {formattedDistance}
                   </p>
-                </div>
-                <p className="pl-3.5 text-xs text-ink-faint dark:text-white/40">
-                  {formatDistanceToNow(new Date(notification.createdAt), { addSuffix: true })}
-                </p>
-              </button>
-            ))}
+                </button>
+              );
+            })}
         </div>
       </DropdownMenuContent>
     </DropdownMenu>

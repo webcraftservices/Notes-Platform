@@ -1,7 +1,18 @@
 import { Prisma, type ProcessingJob } from "@prisma/client";
 import { db } from "@/lib/db";
+import {
+  hasProcessingJobQueueColumns,
+  PROCESSING_JOB_BASE_SELECT,
+} from "@/lib/schema-compat";
 import { lockGroupForShare } from "@/lib/access";
-import { chunkPagedText, chunkTranscriptSegments, chunkText, parseExtractedPages, type TextChunk } from "@/lib/chunking";
+import {
+  chunkPagedText,
+  chunkStructuredText,
+  chunkTranscriptSegments,
+  chunkText,
+  parseExtractedPages,
+  type TextChunk,
+} from "@/lib/chunking";
 import { getEmbeddingService, EMBEDDING_DIMENSIONS } from "@/lib/services/embedding";
 import { recordAIUsage } from "@/lib/ai-usage";
 import {
@@ -136,7 +147,11 @@ export async function runEmbeddingJob(jobId: string): Promise<void> {
   // and `failJob` never throws, so `void runEmbeddingJob(id)` can't leak
   // an unhandled rejection.
   try {
-    const job: ProcessingJob | null = await db.processingJob.findUnique({ where: { id: jobId } });
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+    const job = (await db.processingJob.findUnique({
+      where: { id: jobId },
+      ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
+    })) as ProcessingJob | null;
     if (!job || job.type !== "EMBEDDING" || !job.materialId) return;
     registerJobContext?.(job);
     if (!(await claimJob(jobId))) return;
@@ -163,7 +178,12 @@ export async function runEmbeddingJob(jobId: string): Promise<void> {
     } else if (extractedPages) {
       chunks = chunkPagedText(extractedPages).map((c) => ({ ...c, startSeconds: null, endSeconds: null }));
     } else if (material.extractedText && material.extractedText.trim().length > 0) {
-      chunks = chunkText(material.extractedText).map((c) => ({ ...c, pageNumber: null, startSeconds: null, endSeconds: null }));
+      chunks = chunkStructuredText(material.extractedText).map((c) => ({
+        ...c,
+        pageNumber: null,
+        startSeconds: null,
+        endSeconds: null,
+      }));
     } else {
       // Nothing to chunk yet for this material type/state — a real,
       // successful no-op, not an error (see doc comment above).

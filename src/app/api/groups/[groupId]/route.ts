@@ -14,6 +14,10 @@ import { zodError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response
 import { ActivityAction, createActivityLog } from "@/lib/activity";
 import { createNotifications } from "@/lib/notifications";
 import { cancelActiveDocumentExtractionForMaterial } from "@/lib/document-extraction";
+import {
+  getSchemaCapabilityCachedOrDefault,
+  hasProcessingJobQueueColumns,
+} from "@/lib/schema-compat";
 
 export async function GET(_req: Request, { params }: { params: { groupId: string } }) {
   const user = await getSessionUser();
@@ -117,6 +121,7 @@ export async function DELETE(_req: Request, { params }: { params: { groupId: str
   if (!user) return UNAUTHORIZED();
 
   try {
+    const prewarmedQueueCols = await hasProcessingJobQueueColumns();
     const result = await db.$transaction(async (tx) => {
       // 1. Acquire exclusive lock on the Group row to serialize against resource creation
       const locked = await lockGroupForUpdate(tx, params.groupId);
@@ -201,17 +206,37 @@ export async function DELETE(_req: Request, { params }: { params: { groupId: str
         data: { status: "CANCELLED" },
       });
 
-      await tx.processingJob.updateMany({
-        where: {
-          material: { groupId: group.id },
-          status: { in: ["QUEUED", "RUNNING"] },
-        },
-        data: {
-          status: "CANCELLED",
-          error: "Parent group was deleted.",
-          completedAt: now,
-        },
-      });
+      const hasQueueCols = getSchemaCapabilityCachedOrDefault(
+        "processingJobQueueColumns",
+        prewarmedQueueCols
+      );
+      const txRaw = tx as unknown as {
+        $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+      };
+      if (hasQueueCols || typeof txRaw.$executeRaw !== "function") {
+        await tx.processingJob.updateMany({
+          where: {
+            material: { groupId: group.id },
+            status: { in: ["QUEUED", "RUNNING"] },
+          },
+          data: {
+            status: "CANCELLED",
+            error: "Parent group was deleted.",
+            completedAt: now,
+          },
+        });
+      } else {
+        await txRaw.$executeRaw`
+          UPDATE "ProcessingJob" AS pj
+          SET "status" = 'CANCELLED'::"JobStatus",
+              "error" = ${"Parent group was deleted."},
+              "completedAt" = ${now}
+          WHERE pj."status" IN ('QUEUED'::"JobStatus", 'RUNNING'::"JobStatus")
+            AND EXISTS (
+              SELECT 1 FROM "Material" m WHERE m."id" = pj."materialId" AND m."groupId" = ${group.id}
+            )
+        `;
+      }
 
       await createActivityLog(tx, {
         groupId: group.id,

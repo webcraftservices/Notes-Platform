@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useTransition } from "react";
+import React, { useEffect, useRef, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
@@ -148,21 +148,34 @@ export function useActiveJobPolling({
 
   const hasActiveJobs = hasActiveProcessingJobs(jobs);
 
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
+
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
+  const routerRef = useRef(router);
+  routerRef.current = router;
+
   useEffect(() => {
+    if (!enabled || !hasActiveJobs) {
+      return;
+    }
+
     return setupActiveJobPolling({
-      jobs,
+      jobs: jobsRef.current,
       intervalMs,
       enabled,
       router: {
         refresh: () => {
           startTransition(() => {
-            router.refresh();
+            routerRef.current.refresh();
           });
         },
       },
-      onRefresh,
+      onRefresh: onRefreshRef.current ? () => onRefreshRef.current?.() : undefined,
     });
-  }, [enabled, hasActiveJobs, intervalMs, jobs, onRefresh, router]);
+  }, [enabled, hasActiveJobs, intervalMs]);
 
   return { hasActiveJobs, isRefreshing: isPending };
 }

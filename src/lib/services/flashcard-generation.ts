@@ -9,6 +9,7 @@ import { retrieveRelevantChunks } from "@/lib/retrieval";
 import { buildContextBlock, chunksToSources } from "@/lib/ai-chat";
 import { getAIService } from "@/lib/services/ai";
 import { recordAIUsage } from "@/lib/ai-usage";
+import { estimateAICostUsd, recordProviderCostEvent } from "@/lib/billing/cost-protection";
 import { flashcardGenerationItemSchema, type LearningSourceRef } from "@/lib/validation/learning";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -246,6 +247,23 @@ export async function generateFlashcardsForTopic(input: GenerateFlashcardsForTop
     tokensOutput: result.tokensOutput,
     context: { topicId, deckId: deck.id },
   });
+
+  await recordProviderCostEvent({
+    userId,
+    resourceType: "FLASHCARD_BATCH",
+    operation: "flashcard_generation",
+    provider: ai.providerName,
+    model: ai.modelName,
+    tokensInput: result.tokensInput,
+    tokensOutput: result.tokensOutput,
+    success: true,
+    estimatedCostUsd: estimateAICostUsd({
+      provider: ai.providerName,
+      model: ai.modelName,
+      tokensInput: result.tokensInput,
+      tokensOutput: result.tokensOutput,
+    }),
+  }).catch(() => undefined);
 
   return deck;
 }

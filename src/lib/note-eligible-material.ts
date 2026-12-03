@@ -1,4 +1,5 @@
 import type { Material } from "@prisma/client";
+import { isSpreadsheetMimeType } from "@/lib/mime";
 
 export interface NoteEligibleMaterial {
   id: string;
@@ -9,7 +10,7 @@ export interface NoteEligibleMaterial {
 }
 
 export interface BuildNoteEligibleMaterialsInput {
-  materials: Pick<Material, "id" | "title" | "type">[];
+  materials: Pick<Material, "id" | "title" | "type"> & { mimeType?: string | null } extends infer T ? T[] : never;
   transcriptByMaterial: Map<string, string>;
   latestJobByMaterial: Map<string, { status: string }>;
   readyDocIdSet: Set<string>;
@@ -53,7 +54,10 @@ export function buildNoteEligibleMaterials({
       m.type === "PDF" ||
       m.type === "DOCX" ||
       m.type === "PPTX" ||
-      m.type === "GOOGLE_DOC"
+      m.type === "GOOGLE_DOC" ||
+      m.type === "TEXT" ||
+      m.type === "IMAGE" ||
+      (m.type === "OTHER" && isSpreadsheetMimeType(m.mimeType))
     ) {
       const isReady = readyDocIdSet.has(m.id);
       // Readiness takes precedence if an active job happens to be stale

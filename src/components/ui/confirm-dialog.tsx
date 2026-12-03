@@ -41,8 +41,7 @@ export function ConfirmDialog({
             <Button variant="secondary">Cancel</Button>
           </DialogClose>
           <Button
-            variant={destructive ? "primary" : "primary"}
-            className={destructive ? "bg-signal-danger text-white hover:bg-signal-danger/90" : ""}
+            variant={destructive ? "danger" : "primary"}
             loading={loading}
             onClick={handleConfirm}
           >

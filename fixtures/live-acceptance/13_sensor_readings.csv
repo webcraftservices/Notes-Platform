@@ -1,0 +1,4 @@
+device_id,sensor_type,reading_ppm,timestamp
+sensor-alpha-99,CO2,412.5,2026-11-29T10:00:00Z
+sensor-beta-101,Methane,1.88,2026-11-29T10:01:00Z
+sensor-gamma-204,Ozone,0.035,2026-11-29T10:02:00Z

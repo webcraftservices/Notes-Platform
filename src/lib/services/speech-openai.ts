@@ -1,5 +1,6 @@
 import type { SpeechService, TranscriptSegmentResult } from "./interfaces";
 import { ServiceNotConfiguredError } from "./interfaces";
+import { isPlaceholderCredential } from "@/lib/config/credential-hygiene";
 import { fetchWithTimeout } from "@/lib/fetch-timeout";
 
 const WHISPER_MAX_BYTES = 25 * 1024 * 1024; // OpenAI's hard limit for this endpoint
@@ -84,9 +85,11 @@ export class OpenAIWhisperSpeechService implements SpeechService {
 }
 
 export function createOpenAIWhisperService(): OpenAIWhisperSpeechService {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    throw new ServiceNotConfiguredError("OpenAI Whisper SpeechService", ["OPENAI_API_KEY"]);
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey || isPlaceholderCredential(apiKey)) {
+    throw new ServiceNotConfiguredError("OpenAI Whisper SpeechService", [
+      "OPENAI_API_KEY (non-placeholder API key required)",
+    ]);
   }
   return new OpenAIWhisperSpeechService(apiKey);
 }

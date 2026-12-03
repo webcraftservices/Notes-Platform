@@ -91,13 +91,13 @@ export function NoteBlockCard({
       <button
         {...attributes}
         {...listeners}
-        className="absolute left-2 top-4 cursor-grab text-ink-faint opacity-0 transition-opacity hover:text-ink-muted group-hover:opacity-100 active:cursor-grabbing dark:hover:text-white/60"
+        className="absolute left-2.5 top-4 cursor-grab text-ink-faint opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:text-ink active:cursor-grabbing dark:hover:text-white"
         aria-label="Drag to reorder"
       >
         <GripVertical className="h-4 w-4" />
       </button>
 
-      <div className="mb-1.5 flex items-center justify-between gap-2">
+      <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <BlockKindSelect value={block.kind} onChange={(kind) => onChange(block.id, { kind })} />
           {(() => {
@@ -105,7 +105,7 @@ export function NoteBlockCard({
             if (!sourceText) return null;
             return (
               <span
-                className="inline-flex items-center rounded bg-ink-faint/10 px-1.5 py-0.5 text-[11px] font-medium text-ink-muted dark:bg-white/10 dark:text-white/60 max-w-[200px] truncate"
+                className="inline-flex items-center rounded-sm border border-line/60 bg-paper px-2 py-0.5 text-[11px] font-medium text-ink-muted dark:border-line-dark/60 dark:bg-graphite-800 dark:text-white/60 max-w-[240px] truncate"
                 title={sourceText}
               >
                 {sourceText}
@@ -113,11 +113,11 @@ export function NoteBlockCard({
             );
           })()}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           {editor && <BlockToolbar editor={editor} />}
           <button
             onClick={() => onDelete(block.id)}
-            className="flex h-6 w-6 items-center justify-center rounded-sm text-ink-faint opacity-0 transition-opacity hover:bg-signal-danger/10 hover:text-signal-danger group-hover:opacity-100"
+            className="flex h-6 w-6 items-center justify-center rounded-sm text-ink-faint opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity hover:bg-signal-danger/10 hover:text-signal-danger"
             aria-label="Delete block"
           >
             <Trash2 className="h-3.5 w-3.5" />

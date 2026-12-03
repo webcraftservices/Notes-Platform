@@ -127,6 +127,10 @@ ENV DD_SERVICE=zenote-worker
 ENV ZENOTE_SERVICE_ROLE=zenote-worker
 ENV LOG_FORMAT=json
 
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --system --gid 1001 nodejs \
   && useradd --system --uid 1001 --gid nodejs worker
 

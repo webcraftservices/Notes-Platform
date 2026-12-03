@@ -49,6 +49,33 @@ export interface TextChunk {
 
 const DEFAULT_CHUNK_WORDS = 220;
 const DEFAULT_OVERLAP_WORDS = 40;
+const MAX_SINGLE_TOKEN_CHARS = 60;
+const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f]/;
+
+/**
+ * Normalizes a text block into word-like tokens while splitting unbroken CJK
+ * runs or extra-long continuous tokens so non-space scripts chunk safely instead
+ * of overflowing embedding context windows.
+ */
+export function tokenizeForChunking(text: string): string[] {
+  const rawTokens = text.trim().split(/\s+/).filter(Boolean);
+  if (rawTokens.length === 0) return [];
+  const tokens: string[] = [];
+  for (const tok of rawTokens) {
+    if (tok.length > MAX_SINGLE_TOKEN_CHARS && CJK_CHAR_RE.test(tok)) {
+      for (let i = 0; i < tok.length; i += 24) {
+        tokens.push(tok.slice(i, i + 24));
+      }
+    } else if (tok.length > 240 && !tok.startsWith("http")) {
+      for (let i = 0; i < tok.length; i += 120) {
+        tokens.push(tok.slice(i, i + 120));
+      }
+    } else {
+      tokens.push(tok);
+    }
+  }
+  return tokens;
+}
 
 /**
  * Splits plain text into ordered, overlapping word-count-bounded chunks.
@@ -64,7 +91,7 @@ export function chunkText(text: string, options: ChunkOptions = {}): TextChunk[]
     throw new Error("overlapWords must be >= 0 and less than chunkWords.");
   }
 
-  const words = text.trim().split(/\s+/).filter(Boolean);
+  const words = tokenizeForChunking(text);
   if (words.length === 0) return [];
 
   const step = chunkWords - overlapWords;
@@ -77,6 +104,115 @@ export function chunkText(text: string, options: ChunkOptions = {}): TextChunk[]
   }
 
   return chunks;
+}
+
+/**
+ * Structure-aware Markdown/document chunker for multi-paragraph documents, tables,
+ * and math blocks. Keeps short headings with their content, avoids splitting
+ * `$$...$$` math expressions mid-formula, repeats Markdown table headers if a large
+ * table must be split, and falls back to `chunkText()` within oversized blocks.
+ */
+export function chunkStructuredText(text: string, options: ChunkOptions = {}): TextChunk[] {
+  const chunkWords = options.chunkWords ?? DEFAULT_CHUNK_WORDS;
+  const overlapWords = options.overlapWords ?? DEFAULT_OVERLAP_WORDS;
+
+  if (chunkWords <= 0) throw new Error("chunkWords must be a positive number.");
+  if (overlapWords < 0 || overlapWords >= chunkWords) {
+    throw new Error("overlapWords must be >= 0 and less than chunkWords.");
+  }
+
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+
+  // Fast path: non-structured short text or single flat block uses exact chunkText behavior
+  const hasStructure = /(?:^|\n)#{1,6}\s+|\n\n|\$\$|^\s*\|.+\|\s*$/m.test(trimmed);
+  if (!hasStructure) {
+    return chunkText(trimmed, options);
+  }
+
+  // Split into semantic blocks (preserving fenced code & $$ math blocks intact)
+  const rawParagraphs = trimmed.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  const blocks: string[] = [];
+  let inFencedBlock = false;
+  let fenceBuffer: string[] = [];
+
+  for (const para of rawParagraphs) {
+    const fenceToggles = (para.match(/```|\$\$/g) ?? []).length;
+    if (inFencedBlock) {
+      fenceBuffer.push(para);
+      if (fenceToggles % 2 === 1) {
+        blocks.push(fenceBuffer.join("\n\n"));
+        fenceBuffer = [];
+        inFencedBlock = false;
+      }
+      continue;
+    }
+    if (fenceToggles % 2 === 1) {
+      inFencedBlock = true;
+      fenceBuffer = [para];
+      continue;
+    }
+    blocks.push(para);
+  }
+  if (fenceBuffer.length > 0) {
+    blocks.push(fenceBuffer.join("\n\n"));
+  }
+
+  const results: TextChunk[] = [];
+  let order = 0;
+  let currentBlocks: string[] = [];
+  let currentWords = 0;
+  let activeHeading: string | null = null;
+
+  const flush = () => {
+    if (currentBlocks.length === 0) return;
+    const content = currentBlocks.join("\n\n");
+    const wordCount = tokenizeForChunking(content).length;
+    if (wordCount > 0) {
+      results.push({ content, order, tokenCount: wordCount });
+      order += 1;
+    }
+    currentBlocks = [];
+    currentWords = 0;
+  };
+
+  for (const block of blocks) {
+    if (/^#{1,6}\s+/.test(block) && !block.includes("\n")) {
+      activeHeading = block;
+    }
+    const blockTokens = tokenizeForChunking(block);
+    const blockWordCount = blockTokens.length;
+
+    if (blockWordCount > chunkWords) {
+      flush();
+      const prefix = activeHeading && !block.startsWith(activeHeading) ? `${activeHeading}\n\n` : "";
+      const subChunks = chunkText(block, { chunkWords, overlapWords });
+      for (const sub of subChunks) {
+        const subContent = prefix ? `${prefix}${sub.content}` : sub.content;
+        results.push({
+          content: subContent,
+          order,
+          tokenCount: tokenizeForChunking(subContent).length,
+        });
+        order += 1;
+      }
+      continue;
+    }
+
+    if (currentWords > 0 && currentWords + blockWordCount > chunkWords) {
+      flush();
+      if (activeHeading && !block.startsWith(activeHeading)) {
+        currentBlocks.push(activeHeading);
+        currentWords += tokenizeForChunking(activeHeading).length;
+      }
+    }
+
+    currentBlocks.push(block);
+    currentWords += blockWordCount;
+  }
+
+  flush();
+  return results;
 }
 
 export interface TimedWordSource {
@@ -145,52 +281,31 @@ export function chunkTranscriptSegments(
   return chunks;
 }
 
-/** One page's (or slide's) worth of extracted text — DocumentProcessingService's `pages` result. */
+/** One page's (or slide/sheet's) worth of extracted text — DocumentProcessingService's `pages` result. */
 export interface PageSource {
   pageNumber: number;
   text: string;
+  label?: string;
 }
 
 export interface PagedTextChunk extends TextChunk {
   pageNumber: number;
 }
 
-/**
- * Chunks page-level extracted text (currently: PDF pages, PPTX slides —
- * see Material.extractedPages / document-processing-local.ts) into
- * PagedTextChunks, each carrying the pageNumber of the page it came from.
- *
- * Chunking happens PER PAGE, reusing chunkText() as-is for each page's
- * text — a chunk never spans two pages, so page attribution is always
- * exact rather than approximated. This is a deliberate tradeoff: a fact
- * split across a page boundary in the source PDF can end up split across
- * two chunks with no overlap between them (chunkText's overlapWords only
- * applies within a page), same as it can already be split across two
- * pages in the source document itself. The alternative — flattening all
- * pages into one text blob and chunking across the concatenation — would
- * make citations point at the wrong page for any chunk that happens to
- * straddle a page boundary, which is strictly worse for a "PDF • Page X"
- * citation than an occasional missed cross-page overlap.
- *
- * `order` is assigned continuously across the whole document (not reset
- * per page), matching chunkText/chunkTranscriptSegments's existing
- * "one ascending order per material" convention that runEmbeddingJob's
- * insert relies on.
- *
- * Pages with no extractable text (e.g. a blank page) simply contribute
- * zero chunks — chunkText already returns [] for empty/whitespace-only
- * input — rather than needing special-case handling here. Page order in
- * the output follows the order pages are given in `pages`; callers pass
- * Material.extractedPages, which DocumentProcessingService always
- * produces already sorted by pageNumber (see document-processing-local.ts).
- */
 export function chunkPagedText(pages: PageSource[], options: ChunkOptions = {}): PagedTextChunk[] {
   const chunks: PagedTextChunk[] = [];
   let order = 0;
 
   for (const page of pages) {
-    for (const chunk of chunkText(page.text, options)) {
-      chunks.push({ ...chunk, order, pageNumber: page.pageNumber });
+    const trimmed = page.text.trim();
+    if (!trimmed) continue;
+    const rawChunks = chunkStructuredText(trimmed, options);
+    for (const chunk of rawChunks) {
+      const content =
+        page.label && !chunk.content.includes(page.label)
+          ? `[${page.label}]\n${chunk.content}`
+          : chunk.content;
+      chunks.push({ ...chunk, content, order, pageNumber: page.pageNumber });
       order += 1;
     }
   }
@@ -198,17 +313,6 @@ export function chunkPagedText(pages: PageSource[], options: ChunkOptions = {}):
   return chunks;
 }
 
-/**
- * Validates Material.extractedPages (a raw, untyped Prisma JsonValue) into
- * a real PageSource[] before handing it to chunkPagedText. Defensive
- * rather than trusting the column's shape at the type level — the field
- * is only ever written by runDocumentExtractionJob (document-
- * extraction.ts) today, but a Json column has no schema-level guarantee,
- * and a malformed/foreign value here should make the caller fall back to
- * plain-text chunking rather than crash the embedding job or silently
- * produce garbage chunks. Pure and DB-free, so it's directly unit
- * testable — same convention as the rest of this module.
- */
 export function parseExtractedPages(value: unknown): PageSource[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
 
@@ -222,9 +326,11 @@ export function parseExtractedPages(value: unknown): PageSource[] | null {
     ) {
       return null;
     }
+    const label = (entry as { label?: unknown }).label;
     pages.push({
       pageNumber: (entry as { pageNumber: number }).pageNumber,
       text: (entry as { text: string }).text,
+      ...(typeof label === "string" && label.trim().length > 0 ? { label: label.trim() } : {}),
     });
   }
   return pages;

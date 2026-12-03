@@ -10,6 +10,11 @@ vi.mock("@/lib/access", () => access);
 const studyProgress = vi.hoisted(() => ({ getStudyProgress: vi.fn() }));
 vi.mock("@/lib/study-progress", () => studyProgress);
 
+const plans = vi.hoisted(() => ({
+  getUserPlanLimits: vi.fn(),
+}));
+vi.mock("@/lib/plans", () => plans);
+
 // lib/validation/ai.ts is NOT mocked, same convention as the AI
 // conversations route tests — this exercises the real
 // `aiScopeQuerySchema`, not an assumed shape.
@@ -38,6 +43,7 @@ describe("GET /api/progress", () => {
     vi.resetAllMocks();
     access.getSessionUser.mockResolvedValue({ id: "user-1" });
     studyProgress.getStudyProgress.mockResolvedValue(EMPTY_PROGRESS);
+    plans.getUserPlanLimits.mockResolvedValue({ learningAnalyticsTier: "BASIC" });
   });
 
   it("rejects with 401 when there is no authenticated user", async () => {
@@ -54,7 +60,8 @@ describe("GET /api/progress", () => {
     const body = await res.json();
 
     expect(res.status).toBe(200);
-    expect(body).toEqual(EMPTY_PROGRESS);
+    expect(body).toMatchObject(EMPTY_PROGRESS);
+    expect(body.analyticsTier).toBe("BASIC");
     expect(access.getAccessibleAIScope).not.toHaveBeenCalled();
     expect(studyProgress.getStudyProgress).toHaveBeenCalledWith("user-1", undefined);
   });

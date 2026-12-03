@@ -17,10 +17,12 @@ export function UploadMaterialDialog({
   scope,
   label = "Upload",
   defaultTab = "upload",
+  trigger,
 }: {
   scope: UploadScope;
   label?: string;
   defaultTab?: "upload" | "record" | "link" | "google";
+  trigger?: React.ReactNode;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -66,10 +68,12 @@ export function UploadMaterialDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button>
-          <FolderUp className="h-4 w-4" />
-          {label}
-        </Button>
+        {trigger ?? (
+          <Button>
+            <FolderUp className="h-4 w-4" />
+            {label}
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent title="Add material" className="max-w-lg">
         <Tabs defaultValue={defaultTab}>

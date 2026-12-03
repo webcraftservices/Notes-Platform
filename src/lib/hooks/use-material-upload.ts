@@ -13,12 +13,74 @@ export interface UploadProgressEvent {
   phase: "uploading" | "finalizing";
 }
 
+export interface UploadOptions {
+  durationSeconds?: number;
+}
+
+class XhrUploadError extends Error {
+  readonly isNetworkFailure: boolean;
+  readonly httpStatus: number;
+
+  constructor(message: string, options: { isNetworkFailure?: boolean; httpStatus?: number } = {}) {
+    super(message);
+    this.name = "XhrUploadError";
+    this.isNetworkFailure = Boolean(options.isNetworkFailure);
+    this.httpStatus = options.httpStatus ?? 0;
+  }
+}
+
+function isCrossOriginUrl(targetUrl: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const parsed = new URL(targetUrl, window.location.origin);
+    return parsed.origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function sendXhrPut(
+  url: string,
+  file: File | Blob,
+  headers: Record<string, string> | undefined,
+  onProgress?: (event: UploadProgressEvent) => void
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    Object.entries(headers ?? {}).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) {
+        onProgress?.({ progress: Math.round((e.loaded / e.total) * 100), phase: "uploading" });
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(
+          new XhrUploadError(
+            tryParseError(xhr.responseText) ?? `Upload failed (HTTP ${xhr.status}).`,
+            { httpStatus: xhr.status }
+          )
+        );
+      }
+    };
+    xhr.onerror = () =>
+      reject(
+        new XhrUploadError("Upload failed — check your connection or storage CORS settings.", {
+          isNetworkFailure: true,
+          httpStatus: xhr.status,
+        })
+      );
+    xhr.send(file);
+  });
+}
+
 /**
- * The actual upload pipeline (request a signed target → XHR PUT the real
- * bytes with real progress events → call the completion endpoint), shared
- * by the drag-drop MaterialUploader and the RecorderPanel so both a picked
- * file and a freshly-recorded Blob go through identical, single-sourced
- * logic — no duplicated upload code to drift out of sync.
+ * Shared upload pipeline (request signed target -> XHR PUT bytes with progress ->
+ * optional same-origin relay fallback if cross-origin S3/R2 CORS fails ->
+ * complete endpoint -> abort cleanup on failure so no zombie UPLOADING rows remain).
  */
 export function useMaterialUpload() {
   const upload = useCallback(
@@ -27,7 +89,8 @@ export function useMaterialUpload() {
       filename: string,
       mimeType: string,
       scope: UploadScope,
-      onProgress?: (event: UploadProgressEvent) => void
+      onProgress?: (event: UploadProgressEvent) => void,
+      options?: UploadOptions
     ): Promise<{ materialId: string }> => {
       const requestRes = await fetch("/api/materials/upload-url", {
         method: "POST",
@@ -40,36 +103,67 @@ export function useMaterialUpload() {
         throw new Error(body?.error ?? "Couldn't start the upload.");
       }
 
-      const { materialId, uploadUrl, headers } = await requestRes.json();
+      const {
+        materialId,
+        uploadUrl,
+        fallbackUploadUrl,
+        abortUrl,
+        headers,
+      } = (await requestRes.json()) as {
+        materialId: string;
+        uploadUrl: string;
+        fallbackUploadUrl?: string;
+        abortUrl?: string;
+        headers?: Record<string, string>;
+      };
 
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("PUT", uploadUrl);
-        Object.entries(headers ?? {}).forEach(([k, v]) => xhr.setRequestHeader(k, v as string));
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            onProgress?.({ progress: Math.round((e.loaded / e.total) * 100), phase: "uploading" });
+      const abortOrphanedUpload = async () => {
+        const endpoint = abortUrl || `/api/materials/${materialId}/abort`;
+        await fetch(endpoint, { method: "POST" }).catch(() => undefined);
+      };
+
+      try {
+        try {
+          await sendXhrPut(uploadUrl, file, headers, onProgress);
+        } catch (err) {
+          const canRelay =
+            err instanceof XhrUploadError &&
+            err.isNetworkFailure &&
+            Boolean(fallbackUploadUrl) &&
+            isCrossOriginUrl(uploadUrl);
+          if (!canRelay || !fallbackUploadUrl) {
+            throw err;
           }
-        };
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) resolve();
-          else reject(new Error(tryParseError(xhr.responseText) ?? "Upload failed."));
-        };
-        xhr.onerror = () => reject(new Error("Upload failed — check your connection."));
-        xhr.send(file);
-      });
+          // Browser-direct CORS preflight/network to S3/R2 failed; fall back to authenticated server relay.
+          await sendXhrPut(fallbackUploadUrl, file, headers, onProgress);
+        }
 
-      onProgress?.({ progress: 100, phase: "finalizing" });
+        onProgress?.({ progress: 100, phase: "finalizing" });
 
-      const completeRes = await fetch(`/api/materials/${materialId}/complete`, { method: "POST" });
-      if (!completeRes.ok) {
-        // Surface the server's own explanation when it gave one (e.g. the
-        // file exceeded the plan limit, or storage couldn't be verified).
-        const detail = tryParseError(await completeRes.text().catch(() => ""));
-        throw new Error(detail ?? "Upload finished but processing failed.");
+        const hasDuration =
+          typeof options?.durationSeconds === "number" &&
+          Number.isFinite(options.durationSeconds) &&
+          options.durationSeconds >= 0;
+
+        const completeRes = await fetch(`/api/materials/${materialId}/complete`, {
+          method: "POST",
+          ...(hasDuration
+            ? {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ durationSeconds: Math.round(options!.durationSeconds!) }),
+              }
+            : {}),
+        });
+        if (!completeRes.ok) {
+          const detail = tryParseError(await completeRes.text().catch(() => ""));
+          throw new Error(detail ?? "Upload finished but processing failed.");
+        }
+
+        return { materialId };
+      } catch (err) {
+        await abortOrphanedUpload();
+        throw err;
       }
-
-      return { materialId };
     },
     []
   );

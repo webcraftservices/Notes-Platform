@@ -115,7 +115,38 @@
   }
 
   .card {
-    @apply rounded bg-paper-raised dark:bg-graphite-900 border border-line dark:border-line-dark shadow-subtle;
+    @apply rounded-lg bg-paper-raised dark:bg-graphite-900 border border-line/80 dark:border-line-dark/80 shadow-subtle transition-all duration-200;
+  }
+
+  .card-hover {
+    @apply hover:border-ink/20 dark:hover:border-white/20 hover:shadow-panel;
+  }
+
+  .card-glass {
+    @apply bg-paper-raised/80 dark:bg-graphite-900/80 backdrop-blur-md border border-line/60 dark:border-line-dark/60;
+  }
+}
+
+@layer utilities {
+  @keyframes shimmer {
+    100% {
+      transform: translateX(100%);
+    }
+  }
+
+  /* 3D Card flip perspective primitives for Flashcard & Quiz Mastery */
+  .perspective-1000 {
+    perspective: 1000px;
+  }
+  .transform-style-3d {
+    transform-style: preserve-3d;
+  }
+  .backface-hidden {
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+  }
+  .rotate-y-180 {
+    transform: rotateY(180deg);
   }
 }
 

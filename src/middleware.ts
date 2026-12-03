@@ -52,5 +52,11 @@ export const config = {
     "/api/quizzes/:path*",
     "/api/progress",
     "/api/recording-usage",
+    "/api/billing/subscription/:path*",
+    "/api/billing/overview",
+    "/api/billing/checkout",
+    "/api/billing/verify",
+    "/api/billing/reconcile",
+    "/api/admin/:path*",
   ],
 };

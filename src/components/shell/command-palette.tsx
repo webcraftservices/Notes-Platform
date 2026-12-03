@@ -26,6 +26,7 @@ import {
   ListTree,
   Layers,
   CreditCard,
+  Sparkles,
 } from "lucide-react";
 import { useUIStore } from "@/lib/stores/ui-store";
 import type { SearchableEntityType } from "@/lib/search/lexical-search";
@@ -311,9 +312,12 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
               </Item>
               <Item icon={Home} onSelect={() => go("/home")}>Go to Home</Item>
               <Item icon={BookOpen} onSelect={() => go("/subjects")}>Go to Subjects</Item>
+              <Item icon={Layers} onSelect={() => go("/flashcards")}>Go to Flashcards</Item>
+              <Item icon={CreditCard} onSelect={() => go("/quizzes")}>Go to Quizzes</Item>
               <Item icon={Users} onSelect={() => go("/groups")}>Go to Groups</Item>
               <Item icon={FolderOpen} onSelect={() => go("/materials")}>Go to Materials</Item>
               <Item icon={Mic} onSelect={() => go("/materials")}>Record Lecture</Item>
+              <Item icon={Sparkles} onSelect={() => go("/assistant")}>Ask AI Copilot</Item>
               <Item icon={Settings} onSelect={() => go("/settings")}>Go to Settings</Item>
               <Item icon={LogOut} destructive onSelect={() => signOut({ callbackUrl: "/sign-in" })}>
                 Sign out

@@ -19,6 +19,7 @@ import { db } from "@/lib/db";
 import { getAccessibleNote, NotAuthorizedError } from "@/lib/access";
 import { buildNotePlainText } from "@/lib/search/tiptap-text";
 import { syncNoteSearchIndex } from "@/lib/search/note-embedding";
+import { hasNoteExternalRefColumn } from "@/lib/schema-compat";
 import { getValidGoogleAccessToken } from "@/lib/google-connection";
 import { assertGoogleDriveSyncAllowed } from "@/lib/google-import";
 import { getGoogleDriveService } from "@/lib/services/google-drive";
@@ -274,6 +275,15 @@ export async function getNoteGoogleSyncState(
   }
   const canWrite = (access as { canWrite?: boolean }).canWrite !== false;
 
+  if (!(await hasNoteExternalRefColumn())) {
+    return {
+      linked: false,
+      canWrite,
+      externalRef: null,
+      hasUnsyncedLocalChanges: false,
+    };
+  }
+
   const note = (await db.note.findUnique({
     where: { id: noteId },
     include: {
@@ -371,6 +381,12 @@ async function executeExportOrSyncNoteWithGoogleDocs(
   }
 
   await assertGoogleDriveSyncAllowed(userId);
+  if (!(await hasNoteExternalRefColumn())) {
+    throw new NoteNotFoundOrForbiddenError(
+      "Google Docs note sync requires database migration phase14 (Note.externalRef).",
+      503
+    );
+  }
   const accessToken = await withNoteSyncRetry(() => getValidGoogleAccessToken(userId));
   const drive = getGoogleDriveService();
 

@@ -2,9 +2,13 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getSessionUser, lockGroupForShare, lockGroupInvitationForUpdate } from "@/lib/access";
 import { normalizeEmail } from "@/lib/email";
-import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN, CONFLICT } from "@/lib/api-response";
+import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN, CONFLICT, jsonError } from "@/lib/api-response";
 import { ActivityAction, createActivityLog } from "@/lib/activity";
 import { createNotifications, getGroupAdminUserIds } from "@/lib/notifications";
+import {
+  assertCanJoinOrCreateGroup,
+  StructuralLimitExceededError,
+} from "@/lib/billing/structural-limits";
 
 /**
  * Accepts a Group invitation.
@@ -94,6 +98,15 @@ export async function POST(_req: Request, { params }: { params: { token: string 
       return { outcome: "ok" as const, alreadyMember: true as const, member: existingMembership };
     }
 
+    try {
+      await assertCanJoinOrCreateGroup(dbUser.id);
+    } catch (err) {
+      if (err instanceof StructuralLimitExceededError) {
+        return { outcome: "limit_exceeded" as const, err };
+      }
+      throw err;
+    }
+
     const consumed = await tx.groupInvitation.updateMany({
       where: { token: params.token, status: "PENDING" },
       data: { status: "ACCEPTED" },
@@ -139,6 +152,14 @@ export async function POST(_req: Request, { params }: { params: { token: string 
   }
   if (result.outcome === "conflict") {
     return CONFLICT(result.message);
+  }
+  if (result.outcome === "limit_exceeded") {
+    return jsonError(result.err.message, result.err.status, {
+      code: result.err.code,
+      resource: result.err.resource,
+      currentCount: result.err.currentCount,
+      limit: result.err.limit,
+    });
   }
 
   return NextResponse.json({

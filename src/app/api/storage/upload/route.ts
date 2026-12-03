@@ -5,6 +5,7 @@ import { getStorageService } from "@/lib/services/storage";
 import { deleteStorageObjectSafely } from "@/lib/services/storage-cleanup";
 import { LocalStorageService } from "@/lib/services/storage-local";
 import { getStorageUsage } from "@/lib/storage-usage";
+import { validateUploadedBytesSignature } from "@/lib/file-signature";
 import { jsonError, UNAUTHORIZED } from "@/lib/api-response";
 
 /**
@@ -91,6 +92,20 @@ export async function PUT(req: Request) {
   }
   if (buffer.byteLength > usage.remainingBytes) {
     return jsonError("This would exceed your plan's storage limit.", 413);
+  }
+
+  const signatureCheck = await validateUploadedBytesSignature({
+    buffer,
+    mimeType: material.mimeType,
+    filename: material.originalFilename,
+    isFullBuffer: true,
+  });
+  if (!signatureCheck.valid) {
+    return jsonError(
+      signatureCheck.userMessage ?? "File contents do not match the declared file type.",
+      415,
+      { code: "FILE_SIGNATURE_MISMATCH" }
+    );
   }
 
   await storage.writeFile(key, buffer);

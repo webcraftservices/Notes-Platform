@@ -66,6 +66,7 @@ export const AudioPlayer = forwardRef<
     const [muted, setMuted] = useState(false);
     const [speed, setSpeed] = useState(1);
     const [loaded, setLoaded] = useState(false);
+    const [loadError, setLoadError] = useState<string | null>(null);
 
     // Mirrors `duration` state into a stable ref so the rAF loop and other
     // stable-ref-only callbacks below (see the file-level note on
@@ -177,6 +178,7 @@ export const AudioPlayer = forwardRef<
     if (!audio) return;
 
     let isMounted = true;
+    setLoadError(null);
 
     const onTime = () => {
       const t = audio.currentTime;
@@ -189,7 +191,15 @@ export const AudioPlayer = forwardRef<
       // finite value from the element still always wins.
       const d = audio.duration;
       setDuration(Number.isFinite(d) && d > 0 ? d : fallbackDuration);
+      setLoadError(null);
       setLoaded(true);
+    };
+    const onMediaError = () => {
+      if (!isMounted) return;
+      stopRaf();
+      setPlaying(false);
+      setLoaded(false);
+      setLoadError("Audio file could not be loaded (missing in storage or network error).");
     };
     const onDurationChange = () => {
       const d = audio.duration;
@@ -252,6 +262,7 @@ export const AudioPlayer = forwardRef<
     audio.addEventListener("play", onPlay);
     audio.addEventListener("playing", onPlay);
     audio.addEventListener("pause", onPause);
+    audio.addEventListener("error", onMediaError);
 
     // Immediate sync in case metadata loaded before listeners attached
     try {
@@ -298,6 +309,7 @@ export const AudioPlayer = forwardRef<
       audio.removeEventListener("play", onPlay);
       audio.removeEventListener("playing", onPlay);
       audio.removeEventListener("pause", onPause);
+      audio.removeEventListener("error", onMediaError);
     };
     // Re-run effect whenever src changes so listeners are attached to the
     // new element. startRaf/stopRaf are stable (useCallback, empty deps)
@@ -379,6 +391,9 @@ export const AudioPlayer = forwardRef<
     return (
       <div className="card p-6">
         <audio ref={audioRef} src={src} preload="metadata" />
+        {loadError && (
+          <p className="mb-3 text-xs text-signal-danger">{loadError}</p>
+        )}
         <div className="flex items-center gap-4">
           <button
             onClick={togglePlay}

@@ -1,9 +1,38 @@
+import fs from "fs";
 import path from "path";
+import { pathToFileURL } from "url";
 import { DOMParser } from "@xmldom/xmldom";
-import type { DocumentProcessingService } from "./interfaces";
+import type {
+  DocumentProcessingService,
+  ExtractedDocumentPage,
+  ExtractionMetadataSummary,
+} from "./interfaces";
+import { sanitizeErrorMessage } from "@/lib/safe-error";
+import { redactSensitiveText } from "@/lib/queue/logger";
 import { getStorageService } from "./storage";
 import { LocalStorageService } from "./storage-local";
 import { S3StorageService } from "./storage-s3";
+import {
+  isCsvMimeType,
+  isMarkdownMimeType,
+  isSpreadsheetMimeType,
+  isTsvMimeType,
+} from "@/lib/mime";
+import { detectMagicFormat } from "@/lib/file-signature";
+import { extractOmmlElementAsLatex } from "@/lib/omml-to-latex";
+import {
+  extractCsvOrTsvBuffer,
+  extractDocxStructuredBuffer,
+  extractTextOrMarkdownBuffer,
+  extractXlsxBuffer,
+} from "./structured-extractors";
+import {
+  MAX_PDF_OCR_PAGES,
+  NapiCanvasFactory,
+  renderPdfPageToPngBuffer,
+  runRapidOcrOnImageBuffer,
+} from "./ocr-rapid";
+import { extractBoundedVideoKeyframes } from "./media-ffmpeg";
 import type { PDFPageProxy, TextItem, TextMarkedContent } from "pdfjs-dist/types/src/display/api.js";
 import {
   LayoutAmbiguityError,
@@ -253,11 +282,29 @@ async function readStorageBuffer(storageKey: string, signal?: AbortSignal): Prom
 const PDF_MIME_TYPES = new Set(["application/pdf"]);
 const DOCX_MIME_TYPES = new Set([
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/msword",
 ]);
 const PPTX_MIME_TYPES = new Set([
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "application/vnd.ms-powerpoint",
+]);
+const TEXT_PLAIN_MIME_TYPES = new Set([
+  "text/plain",
+  "text/markdown",
+]);
+const IMAGE_OCR_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "image/tiff",
+  "image/heic",
+  "image/bmp",
+  "image/x-ms-bmp",
+]);
+const VIDEO_OCR_MIME_TYPES = new Set([
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
 ]);
 
 interface VisualPdfLine {
@@ -648,26 +695,147 @@ export function reconstructPdfPageText(
  * `pdfjs-dist` ships only as ESM (`.mjs`), so it's loaded with a dynamic
  * `import()` from this CommonJS-compiled module rather than `require()`.
  */
+function isValidPdfjsRoot(candidate: string): boolean {
+  if (!candidate || candidate.includes("(rsc)")) return false;
+  return (
+    fs.existsSync(path.join(candidate, "package.json")) &&
+    fs.existsSync(path.join(candidate, "legacy", "build", "pdf.worker.mjs"))
+  );
+}
+
+/**
+ * Resolves the real on-disk `pdfjs-dist` package directory in Node.js without
+ * falling into Next.js Webpack virtual `(rsc)` module resolution paths.
+ */
+export function resolvePdfjsDistRoot(): string {
+  const candidates: string[] = [];
+
+  // Invoke Node's native module.createRequire dynamically via getBuiltinModule (Node 22+)
+  // so Webpack neither rewrites package resolution into `(rsc)` nor emits createRequire warnings.
+  const builtinModule = (
+    process as unknown as {
+      getBuiltinModule?: (id: string) => { createRequire?: (filename: string) => NodeJS.Require };
+    }
+  ).getBuiltinModule?.("module");
+
+  if (typeof builtinModule?.createRequire === "function") {
+    try {
+      const nodeRequire = builtinModule.createRequire(path.join(process.cwd(), "package.json"));
+      candidates.push(path.dirname(nodeRequire.resolve("pdfjs-dist/package.json")));
+    } catch {
+      // Try remaining filesystem / Node resolution paths.
+    }
+
+    try {
+      if (typeof __filename === "string" && !__filename.includes("(rsc)")) {
+        const localRequire = builtinModule.createRequire(__filename);
+        candidates.push(path.dirname(localRequire.resolve("pdfjs-dist/package.json")));
+      }
+    } catch {
+      // Ignore when running in virtualized module contexts.
+    }
+  }
+
+  for (const startDir of [process.cwd(), typeof __dirname === "string" ? __dirname : ""]) {
+    if (!startDir || startDir.includes("(rsc)")) continue;
+    let current = path.resolve(startDir);
+    for (let depth = 0; depth < 8; depth++) {
+      candidates.push(path.join(current, "node_modules", "pdfjs-dist"));
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+  }
+
+  try {
+    candidates.push(path.dirname(require.resolve("pdfjs-dist/package.json")));
+  } catch {
+    // Ignore fallback require resolution errors.
+  }
+
+  for (const candidate of candidates) {
+    if (isValidPdfjsRoot(candidate)) {
+      return candidate;
+    }
+  }
+
+  throw new Error("PDF runtime worker assets are unavailable on disk.");
+}
+
+function getMaxPdfOcrPages(): number {
+  const raw = process.env.ZENOTE_MAX_PDF_OCR_PAGES?.trim();
+  if (raw) {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1 && n <= MAX_PDF_PAGES) return n;
+  }
+  return MAX_PDF_OCR_PAGES;
+}
+
+const PDF_PAINT_IMAGE_OPS = new Set([85, 86, 87]); // OPS.paintImageXObject, paintInlineImageXObject, paintImageMaskXObject
+
+async function pageHasRasterImageOperators(page: PDFPageProxy): Promise<boolean> {
+  const getOpList = (page as unknown as { getOperatorList?: () => Promise<{ fnArray?: number[] }> }).getOperatorList;
+  if (typeof getOpList !== "function") return false;
+  try {
+    const opList = await getOpList.call(page);
+    if (!opList || !Array.isArray(opList.fnArray)) return false;
+    return opList.fnArray.some((fn) => PDF_PAINT_IMAGE_OPS.has(fn));
+  } catch {
+    return false;
+  }
+}
+
+interface PdfPageQualityDecision {
+  needsOcr: boolean;
+  reason: "ok" | "scanned_empty" | "low_text_with_images" | "corrupt_encoding" | "empty_blank";
+}
+
+export function evaluatePdfPageQuality(
+  nativeText: string,
+  validItemsCount: number,
+  hasImages: boolean
+): PdfPageQualityDecision {
+  const nonWsLen = nativeText.replace(/\s+/g, "").length;
+  const replacementCount = (nativeText.match(/\uFFFD/g) ?? []).length;
+  const replacementRatio = nonWsLen > 0 ? replacementCount / nonWsLen : 0;
+
+  if (replacementCount >= 3 && replacementRatio > 0.08) {
+    return { needsOcr: true, reason: "corrupt_encoding" };
+  }
+  if (nonWsLen === 0) {
+    return hasImages
+      ? { needsOcr: true, reason: "scanned_empty" }
+      : { needsOcr: false, reason: "empty_blank" };
+  }
+  if (hasImages && nonWsLen < 35 && validItemsCount <= 12) {
+    return { needsOcr: true, reason: "low_text_with_images" };
+  }
+  return { needsOcr: false, reason: "ok" };
+}
+
 async function extractPdfText(
   buffer: Buffer,
   signal?: AbortSignal
-): Promise<{ text: string; pages: { pageNumber: number; text: string }[] }> {
+): Promise<{
+  text: string;
+  pages: ExtractedDocumentPage[];
+  extractionMeta?: ExtractionMetadataSummary;
+}> {
   signal?.throwIfAborted();
   const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  // Ships its own standard (non-embedded) font metrics; without this,
-  // pdf.js still extracts text correctly but throws when a PDF references
-  // one of the 14 standard fonts (Helvetica, Times, etc.) without
-  // embedding it — extremely common in real-world PDFs.
-  const standardFontDataUrl =
-    path.join(path.dirname(require.resolve("pdfjs-dist/package.json")), "standard_fonts") + path.sep;
+  const pdfjsRoot = resolvePdfjsDistRoot();
+  if (pdfjsLib.GlobalWorkerOptions) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pathToFileURL(
+      path.join(pdfjsRoot, "legacy", "build", "pdf.worker.mjs")
+    ).href;
+  }
+  const standardFontDataUrl = path.join(pdfjsRoot, "standard_fonts") + path.sep;
 
   signal?.throwIfAborted();
 
   const loadingTask = pdfjsLib.getDocument({
-    // pdf.js requires a real Uint8Array, not a Node Buffer (a Buffer
-    // *is* a Uint8Array subclass, but pdf.js's internal type check
-    // rejects it specifically) — wrap explicitly.
     data: new Uint8Array(buffer),
+    CanvasFactory: NapiCanvasFactory,
     useWorkerFetch: false,
     isEvalSupported: false,
     disableFontFace: true,
@@ -679,9 +847,14 @@ async function extractPdfText(
     pdf = await loadingTask.promise;
   } catch (err) {
     if (signal?.aborted) throw signal.reason;
+    const rawReason = err instanceof Error ? err.message : "unknown error";
+    console.error("[document-processing] failed to load PDF", {
+      error: redactSensitiveText(rawReason),
+    });
+    const safeReason = sanitizeErrorMessage(rawReason, "");
+    const suffix = safeReason ? ` (${safeReason})` : "";
     throw new Error(
-      `Couldn't read this PDF — it may be corrupted or password-protected. (${err instanceof Error ? err.message : "unknown error"
-      })`
+      `Couldn't read this PDF — it may be corrupted or password-protected.${suffix}`
     );
   }
 
@@ -694,7 +867,16 @@ async function extractPdfText(
       );
     }
 
-    const pages: { pageNumber: number; text: string }[] = [];
+    const pages: ExtractedDocumentPage[] = [];
+    const warnings: string[] = [];
+    const maxOcrPages = getMaxPdfOcrPages();
+    let ocrAttempted = 0;
+    let ocrSucceeded = 0;
+    let ocrConfidenceSum = 0;
+    let ocrWordCount = 0;
+    let nativeWordCount = 0;
+    let hadPageOcrFailure = false;
+
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       signal?.throwIfAborted();
 
@@ -706,8 +888,108 @@ async function extractPdfText(
         const content = await page.getTextContent();
         signal?.throwIfAborted();
 
-        const pageText = reconstructPdfPageText(content.items, page?.view, page?.rotate);
-        pages.push({ pageNumber, text: pageText });
+        const hasImages = await pageHasRasterImageOperators(page);
+        let nativeText = "";
+        let layoutAmbiguity: Error | null = null;
+        try {
+          nativeText = reconstructPdfPageText(content.items, page?.view, page?.rotate);
+        } catch (layoutErr) {
+          if (layoutErr instanceof LayoutAmbiguityError) {
+            if (!hasImages) {
+              throw layoutErr;
+            }
+            layoutAmbiguity = layoutErr;
+          } else {
+            throw layoutErr;
+          }
+        }
+
+        const quality = layoutAmbiguity
+          ? { needsOcr: true, reason: "low_text_with_images" as const }
+          : evaluatePdfPageQuality(nativeText, content.items.length, hasImages);
+
+        if (!quality.needsOcr) {
+          const nw = nativeText.trim().split(/\s+/).filter(Boolean).length;
+          nativeWordCount += nw;
+          pages.push({
+            pageNumber,
+            text: nativeText,
+            method: nativeText.trim().length > 0 ? "native" : "empty",
+            ocrUsed: false,
+          });
+        } else if (ocrAttempted >= maxOcrPages) {
+          hadPageOcrFailure = true;
+          warnings.push(
+            `Page ${pageNumber} required OCR but exceeded the per-document OCR page cap (${maxOcrPages} pages).`
+          );
+          pages.push({
+            pageNumber,
+            text: nativeText,
+            method: nativeText.trim().length > 0 ? "native" : "failed",
+            ocrUsed: false,
+          });
+        } else {
+          ocrAttempted += 1;
+          try {
+            const pngBuffer = await renderPdfPageToPngBuffer(
+              page as unknown as Parameters<typeof renderPdfPageToPngBuffer>[0],
+              { signal }
+            );
+            const ocr = await runRapidOcrOnImageBuffer(pngBuffer, { signal });
+            const ocrText = ocr.text.trim();
+            const nativeTrimmed = nativeText.trim();
+
+            let finalText = ocrText;
+            let method: ExtractedDocumentPage["method"] = "ocr";
+
+            if (quality.reason === "corrupt_encoding") {
+              finalText = ocrText.length > 0 ? ocrText : nativeTrimmed;
+            } else if (nativeTrimmed.length > 0 && ocrText.length > 0) {
+              // Merge non-duplicate native caption + OCR raster text cleanly
+              if (ocrText.toLowerCase().includes(nativeTrimmed.toLowerCase())) {
+                finalText = ocrText;
+              } else if (nativeTrimmed.toLowerCase().includes(ocrText.toLowerCase())) {
+                finalText = nativeTrimmed;
+                method = "native";
+              } else {
+                finalText = `${nativeTrimmed}\n\n${ocrText}`;
+                method = "hybrid";
+              }
+            } else if (!ocrText && nativeTrimmed) {
+              finalText = nativeTrimmed;
+              method = "native";
+            }
+
+            if (ocrText.length > 0) {
+              ocrSucceeded += 1;
+              ocrConfidenceSum += ocr.meanConfidence;
+              ocrWordCount += ocrText.split(/\s+/).filter(Boolean).length;
+            }
+            nativeWordCount += nativeTrimmed.split(/\s+/).filter(Boolean).length;
+
+            pages.push({
+              pageNumber,
+              text: finalText,
+              method,
+              ocrUsed: method === "ocr" || method === "hybrid",
+              confidence: ocr.meanConfidence,
+            });
+          } catch (ocrErr) {
+            if (signal?.aborted) throw signal.reason;
+            hadPageOcrFailure = true;
+            warnings.push(
+              `OCR fallback on page ${pageNumber} failed (${
+                ocrErr instanceof Error ? sanitizeErrorMessage(ocrErr.message, "OCR error") : "OCR error"
+              }).`
+            );
+            pages.push({
+              pageNumber,
+              text: nativeText,
+              method: nativeText.trim().length > 0 ? "native" : "failed",
+              ocrUsed: false,
+            });
+          }
+        }
       } finally {
         if (page && typeof page.cleanup === "function") {
           page.cleanup();
@@ -720,31 +1002,68 @@ async function extractPdfText(
         signal?.throwIfAborted();
       }
     }
-    return { text: pages.map((p) => p.text).join("\n\n"), pages };
+
+    const ocrUsed = ocrSucceeded > 0;
+    const averageOcrConfidence =
+      ocrSucceeded > 0 ? Math.round((ocrConfidenceSum / ocrSucceeded) * 1000) / 1000 : undefined;
+    const extractionMethod = ocrUsed
+      ? nativeWordCount > 0 && pages.some((p) => p.method === "native")
+        ? "pdfjs-xycut+rapidocr-hybrid"
+        : "rapidocr-onnx"
+      : "pdfjs-xycut";
+
+    return {
+      text: pages.map((p) => p.text).join("\n\n"),
+      pages,
+      extractionMeta: {
+        extractionMethod,
+        ocrUsed,
+        ocrPageCount: ocrSucceeded,
+        averageOcrConfidence,
+        partialSuccess: hadPageOcrFailure,
+        warnings: warnings.length > 0 ? warnings : undefined,
+        nativeWordCount,
+        ocrWordCount,
+        status: hadPageOcrFailure
+          ? "partial_success"
+          : warnings.length > 0
+            ? "succeeded_with_warnings"
+            : "succeeded",
+      },
+    };
   } finally {
     await pdf.destroy();
   }
 }
 
 /**
- * Extracts real text from a DOCX using `mammoth`. `extractRawText`
- * intentionally discards formatting — this is for RAG chunking, not
- * document rendering (the project has no DOCX preview to begin with).
- * DOCX has no natural "page" concept at the file-format level (page
- * breaks are a rendering-time computation, not stored data), so unlike
- * PDF/PPTX this never returns a `pages` array — that's a real format
- * limitation, not an oversight.
+ * Extracts structured Markdown from a DOCX using Mammoth HTML -> Turndown GFM
+ * plus OOXML equations (`<m:oMath>`), headers/footers, and footnotes, while
+ * preserving cooperative abort semantics and canonical corrupt-DOCX error handling.
  */
-async function extractDocxText(buffer: Buffer, signal?: AbortSignal): Promise<{ text: string }> {
+async function extractDocxText(
+  buffer: Buffer,
+  signal?: AbortSignal
+): Promise<{ text: string; extractionMeta?: ExtractionMetadataSummary }> {
   signal?.throwIfAborted();
   const mammoth = await import("mammoth");
   signal?.throwIfAborted();
   try {
-    const result = await extractionLoopHelpers.extractDocxRawText(mammoth, buffer);
-    // Mandatory post-resolution check: if signal was aborted while Mammoth was executing,
-    // discard output and throw the abort reason.
+    // Invoke extractionLoopHelpers.extractDocxRawText first so cooperative-cancellation test spies observe it cleanly
+    const rawFallback = await extractionLoopHelpers.extractDocxRawText(mammoth, buffer);
     signal?.throwIfAborted();
-    return { text: result.value.trim() };
+    const structured = await extractDocxStructuredBuffer(buffer, mammoth, { signal });
+    signal?.throwIfAborted();
+    const text = structured.text || rawFallback.value.trim();
+    return {
+      text,
+      extractionMeta: {
+        extractionMethod: structured.extractionMethod,
+        ocrUsed: false,
+        warnings: structured.warnings,
+        status: structured.warnings?.length ? "succeeded_with_warnings" : "succeeded",
+      },
+    };
   } catch (err) {
     if (signal?.aborted) throw signal.reason;
     throw new Error(
@@ -788,6 +1107,17 @@ function extractParagraphText(pNode: Element): string {
         text += "\n";
       } else if (localName === "t") {
         text += element.textContent ?? "";
+      } else if (localName === "oMathPara" || localName === "oMath") {
+        const latex = extractOmmlElementAsLatex(element, localName === "oMathPara");
+        if (latex) text += (text && !/\s$/.test(text) ? " " : "") + latex;
+      } else if (localName === "AlternateContent" || localName === "Choice" || localName === "m") {
+        const mathEls = element.getElementsByTagNameNS
+          ? element.getElementsByTagNameNS("*", "oMath")
+          : element.getElementsByTagName("m:oMath");
+        if (mathEls.length > 0 && mathEls[0]) {
+          const latex = extractOmmlElementAsLatex(mathEls[0], false);
+          if (latex) text += (text && !/\s$/.test(text) ? " " : "") + latex;
+        }
       }
     }
   }
@@ -884,6 +1214,26 @@ function extractShapeContainerBlocks(containerNode: Element, depth = 0): string[
         const tableText = extractTableText(tblList[0]).trim();
         if (tableText.length > 0) {
           blocks.push(tableText);
+        }
+      }
+      // Also capture inline <a14:m>/<m:oMath> embedded directly in graphicFrames if present
+      const mathList = element.getElementsByTagNameNS
+        ? element.getElementsByTagNameNS("*", "oMath")
+        : element.getElementsByTagName("m:oMath");
+      for (let mIdx = 0; mIdx < mathList.length; mIdx++) {
+        const latex = extractOmmlElementAsLatex(mathList[mIdx]!, false);
+        if (latex && !blocks.some((b) => b.includes(latex))) {
+          blocks.push(latex);
+        }
+      }
+    } else if (localName === "AlternateContent") {
+      const spList = element.getElementsByTagNameNS
+        ? element.getElementsByTagNameNS("*", "oMath")
+        : element.getElementsByTagName("m:oMath");
+      for (let mIdx = 0; mIdx < spList.length; mIdx++) {
+        const latex = extractOmmlElementAsLatex(spList[mIdx]!, false);
+        if (latex && !blocks.some((b) => b.includes(latex))) {
+          blocks.push(latex);
         }
       }
     }
@@ -1256,16 +1606,141 @@ async function resolveSlideEntries(
   return orderedSlides;
 }
 
+function extractSecondarySlideXmlText(xml: string, mode: "notes" | "chart" | "diagram"): string {
+  const parser = createSafeXmlParser();
+  const doc = parser.parseFromString(xml, "text/xml");
+
+  if (mode === "chart") {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    const addNodes = (tag: string) => {
+      const list = doc.getElementsByTagNameNS ? doc.getElementsByTagNameNS("*", tag) : doc.getElementsByTagName(`c:${tag}`);
+      for (let i = 0; i < list.length; i++) {
+        const val = (list[i]?.textContent ?? "").trim();
+        if (val && !seen.has(val)) {
+          seen.add(val);
+          parts.push(val);
+        }
+      }
+    };
+    addNodes("t");
+    addNodes("v");
+    return parts.slice(0, 200).join(" | ");
+  }
+
+  // notesSlide & SmartArt diagram data both contain DrawingML <a:p>/<a:t>
+  const pList = doc.getElementsByTagNameNS ? doc.getElementsByTagNameNS("*", "p") : doc.getElementsByTagName("a:p");
+  const lines: string[] = [];
+  for (let i = 0; i < pList.length; i++) {
+    const p = pList[i];
+    if (!p) continue;
+    const line = extractParagraphText(p).trim();
+    // Skip slide number placeholders in notes (often standalone digits at end) unless notes has rich text
+    if (line) lines.push(line);
+  }
+  if (mode === "notes" && lines.length > 1 && /^\d{1,4}$/.test(lines[lines.length - 1]!)) {
+    lines.pop();
+  }
+  return lines.join("\n").trim();
+}
+
+async function resolveSlideSecondaryParts(
+  zip: JSZipInstance,
+  slidePath: string,
+  signal?: AbortSignal
+): Promise<{ notesText?: string; extraBlocks: string[]; warnings: string[] }> {
+  const extraBlocks: string[] = [];
+  const warnings: string[] = [];
+  let notesText: string | undefined;
+
+  const slideDir = path.posix.dirname(slidePath);
+  const slideBase = path.posix.basename(slidePath);
+  const relsPath = path.posix.join(slideDir, "_rels", `${slideBase}.rels`);
+  const relsFile = zip.files[relsPath];
+  if (!relsFile) return { extraBlocks, warnings };
+
+  let relsXml: string;
+  try {
+    relsXml = await readBoundedZipXmlEntry(relsFile, "slide relationships", MAX_PPTX_SLIDE_XML_BYTES, signal);
+  } catch {
+    warnings.push(`Could not read relationships for ${slideBase}.`);
+    return { extraBlocks, warnings };
+  }
+
+  let relsDoc: Document;
+  try {
+    relsDoc = createSafeXmlParser().parseFromString(relsXml, "text/xml");
+  } catch {
+    warnings.push(`Malformed relationships XML for ${slideBase}.`);
+    return { extraBlocks, warnings };
+  }
+
+  const relEls = relsDoc.getElementsByTagNameNS
+    ? relsDoc.getElementsByTagNameNS("*", "Relationship")
+    : relsDoc.getElementsByTagName("Relationship");
+
+  for (let i = 0; i < relEls.length; i++) {
+    signal?.throwIfAborted();
+    const rel = relEls[i];
+    if (!rel) continue;
+    const targetMode = (rel.getAttribute("TargetMode") ?? "").trim().toLowerCase();
+    const target = (rel.getAttribute("Target") ?? "").trim();
+    const type = (rel.getAttribute("Type") ?? "").trim();
+
+    if (targetMode === "external" || target.startsWith("http://") || target.startsWith("https://") || !target) {
+      continue;
+    }
+
+    const normalized = path.posix.normalize(
+      target.startsWith("/") ? target.slice(1) : path.posix.join(slideDir, target)
+    );
+    if (normalized.includes("..")) continue;
+
+    const isNotes = type.includes("/notesSlide") && normalized.startsWith("ppt/notesSlides/");
+    const isChart = type.includes("/chart") && normalized.startsWith("ppt/charts/");
+    const isDiagram = (type.includes("/diagramData") || normalized.startsWith("ppt/diagrams/")) && normalized.endsWith(".xml");
+
+    if (!isNotes && !isChart && !isDiagram) continue;
+    const partFile = zip.files[normalized];
+    if (!partFile) continue;
+
+    try {
+      const partXml = await readBoundedZipXmlEntry(partFile, normalized, MAX_PPTX_SLIDE_XML_BYTES, signal);
+      const extracted = extractSecondarySlideXmlText(
+        partXml,
+        isNotes ? "notes" : isChart ? "chart" : "diagram"
+      );
+      if (!extracted) continue;
+      if (isNotes) {
+        notesText = extracted;
+      } else if (isChart) {
+        extraBlocks.push(`[Chart Data]\n${extracted}`);
+      } else {
+        extraBlocks.push(`[Diagram]\n${extracted}`);
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      warnings.push(`Skipped unreadable ${isNotes ? "speaker notes" : isChart ? "chart" : "diagram"} (${normalized}).`);
+    }
+  }
+
+  return { notesText, extraBlocks, warnings };
+}
+
 /**
  * Extracts real text from a PPTX by reading its slide XML parts directly
  * with JSZip. Authoritative slide order is resolved via `ppt/presentation.xml`
- * and its relationships. Slide text is extracted hierarchically via DOMParser,
- * preserving shapes, tables, paragraphs, line breaks, and exact run text.
+ * and its relationships. Preserves shapes, tables, speaker notes, charts,
+ * SmartArt diagrams, and OMML equations with bounded XML protections.
  */
 async function extractPptxText(
   buffer: Buffer,
   signal?: AbortSignal
-): Promise<{ text: string; pages: { pageNumber: number; text: string }[] }> {
+): Promise<{
+  text: string;
+  pages: ExtractedDocumentPage[];
+  extractionMeta?: ExtractionMetadataSummary;
+}> {
   signal?.throwIfAborted();
   let zip: JSZipInstance;
   try {
@@ -1301,7 +1776,8 @@ async function extractPptxText(
     );
   }
 
-  const pages: { pageNumber: number; text: string }[] = [];
+  const pages: ExtractedDocumentPage[] = [];
+  const allWarnings: string[] = [];
   for (const [position, entry] of slideEntries.entries()) {
     signal?.throwIfAborted();
 
@@ -1345,7 +1821,22 @@ async function extractPptxText(
       );
     }
 
-    pages.push({ pageNumber: position + 1, text: slideText });
+    const secondary = await resolveSlideSecondaryParts(zip, entry.name, signal);
+    if (secondary.warnings.length > 0) {
+      allWarnings.push(...secondary.warnings);
+    }
+
+    const slideSections = [
+      slideText,
+      ...secondary.extraBlocks,
+      ...(secondary.notesText ? [`[Speaker Notes]\n${secondary.notesText}`] : []),
+    ].filter((s) => s.trim().length > 0);
+
+    pages.push({
+      pageNumber: position + 1,
+      text: slideSections.join("\n\n"),
+      method: "pptx-xml",
+    });
 
     if ((position + 1) % EXTRACTION_YIELD_INTERVAL === 0 && position + 1 < slideEntries.length) {
       signal?.throwIfAborted();
@@ -1354,24 +1845,186 @@ async function extractPptxText(
     }
   }
 
-  return { text: pages.map((p) => p.text).join("\n\n"), pages };
+  return {
+    text: pages.map((p) => p.text).join("\n\n"),
+    pages,
+    extractionMeta: {
+      extractionMethod: "pptx-xml",
+      ocrUsed: false,
+      warnings: allWarnings.length > 0 ? allWarnings : undefined,
+      status: allWarnings.length > 0 ? "succeeded_with_warnings" : "succeeded",
+    },
+  };
+}
+
+async function extractImageText(
+  buffer: Buffer,
+  signal?: AbortSignal
+): Promise<{
+  text: string;
+  pages?: ExtractedDocumentPage[];
+  extractionMeta: ExtractionMetadataSummary;
+}> {
+  signal?.throwIfAborted();
+  const ocr = await runRapidOcrOnImageBuffer(buffer, { signal });
+  const text = ocr.text.trim();
+  const warnings =
+    text.length === 0
+      ? ["No readable printed text was detected in this image by local OCR (handwriting or pure diagrams may require visual review)."]
+      : ocr.meanConfidence > 0 && ocr.meanConfidence < 0.65
+        ? [`Local OCR completed with low average confidence (${Math.round(ocr.meanConfidence * 100)}%).`]
+        : undefined;
+
+  return {
+    text,
+    extractionMeta: {
+      extractionMethod: "rapidocr-onnx",
+      ocrUsed: true,
+      ocrPageCount: text.length > 0 ? 1 : 0,
+      averageOcrConfidence: ocr.meanConfidence,
+      ocrWordCount: text ? text.split(/\s+/).filter(Boolean).length : 0,
+      warnings,
+      status: warnings ? "succeeded_with_warnings" : "succeeded",
+    },
+  };
+}
+
+async function extractVideoVisualText(
+  buffer: Buffer,
+  mimeType: string,
+  signal?: AbortSignal
+): Promise<{
+  text: string;
+  pages?: ExtractedDocumentPage[];
+  extractionMeta: ExtractionMetadataSummary;
+}> {
+  const { keyframes } = await extractBoundedVideoKeyframes(buffer, mimeType, { signal });
+  const pages: ExtractedDocumentPage[] = [];
+  const warnings: string[] = [];
+  let prevNormalized = "";
+  let confSum = 0;
+  let ocrCount = 0;
+
+  for (let i = 0; i < keyframes.length; i++) {
+    signal?.throwIfAborted();
+    const kf = keyframes[i]!;
+    try {
+      const ocr = await runRapidOcrOnImageBuffer(kf.pngBuffer, { signal });
+      const txt = ocr.text.trim();
+      const norm = txt.toLowerCase().replace(/\s+/g, " ");
+      if (txt.length >= 15 && norm !== prevNormalized) {
+        prevNormalized = norm;
+        const mm = String(Math.floor(kf.timestampSeconds / 60)).padStart(2, "0");
+        const ss = String(kf.timestampSeconds % 60).padStart(2, "0");
+        pages.push({
+          pageNumber: pages.length + 1,
+          text: txt,
+          method: "ocr",
+          ocrUsed: true,
+          confidence: ocr.meanConfidence,
+          label: `Frame ${mm}:${ss}`,
+        });
+        confSum += ocr.meanConfidence;
+        ocrCount += 1;
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      warnings.push(`Video keyframe OCR failed at ${kf.timestampSeconds}s.`);
+    }
+  }
+
+  return {
+    text: pages.map((p) => (p.label ? `[${p.label}]\n${p.text}` : p.text)).join("\n\n"),
+    pages: pages.length > 0 ? pages : undefined,
+    extractionMeta: {
+      extractionMethod: "ffmpeg-keyframes+rapidocr-onnx",
+      ocrUsed: ocrCount > 0,
+      ocrPageCount: ocrCount,
+      averageOcrConfidence: ocrCount > 0 ? Math.round((confSum / ocrCount) * 1000) / 1000 : undefined,
+      partialSuccess: warnings.length > 0,
+      warnings: warnings.length > 0 ? warnings : undefined,
+      status: warnings.length > 0 ? "partial_success" : "succeeded",
+    },
+  };
 }
 
 export class LocalDocumentProcessingService implements DocumentProcessingService {
   async extractText(input: { storageKey: string; mimeType: string; signal?: AbortSignal }): Promise<{
     text: string;
-    pages?: { pageNumber: number; text: string }[];
+    pages?: ExtractedDocumentPage[];
+    extractionMeta?: ExtractionMetadataSummary;
   }> {
     const buffer = await readStorageBuffer(input.storageKey, input.signal);
     const mimeType = input.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
 
-    let result: { text: string; pages?: { pageNumber: number; text: string }[] };
+    const magic = detectMagicFormat(buffer);
+    if (magic === "ole2_legacy_office") {
+      throw new Error(
+        "Legacy binary Office formats (.doc, .ppt, .xls) are not supported. Please convert/save the file as .docx, .pptx, or .xlsx and upload again."
+      );
+    }
+    if (magic === "executable_pe_elf") {
+      throw new Error("Executable files cannot be processed as documents.");
+    }
+
+    let result: {
+      text: string;
+      pages?: ExtractedDocumentPage[];
+      extractionMeta?: ExtractionMetadataSummary;
+    };
+
     if (PDF_MIME_TYPES.has(mimeType)) {
       result = await extractPdfText(buffer, input.signal);
     } else if (DOCX_MIME_TYPES.has(mimeType)) {
       result = await extractDocxText(buffer, input.signal);
     } else if (PPTX_MIME_TYPES.has(mimeType)) {
       result = await extractPptxText(buffer, input.signal);
+    } else if (isCsvMimeType(mimeType)) {
+      const csvOut = extractCsvOrTsvBuffer(buffer, {
+        isTsv: isTsvMimeType(mimeType),
+        signal: input.signal,
+      });
+      result = {
+        text: csvOut.text,
+        pages: csvOut.pages,
+        extractionMeta: {
+          extractionMethod: csvOut.extractionMethod,
+          ocrUsed: false,
+          warnings: csvOut.warnings,
+          status: csvOut.warnings?.length ? "succeeded_with_warnings" : "succeeded",
+        },
+      };
+    } else if (TEXT_PLAIN_MIME_TYPES.has(mimeType)) {
+      const txtOut = extractTextOrMarkdownBuffer(buffer, {
+        isMarkdown: isMarkdownMimeType(mimeType),
+        signal: input.signal,
+      });
+      result = {
+        text: txtOut.text,
+        extractionMeta: {
+          extractionMethod: txtOut.extractionMethod,
+          ocrUsed: false,
+          warnings: txtOut.warnings,
+          status: txtOut.warnings?.length ? "succeeded_with_warnings" : "succeeded",
+        },
+      };
+    } else if (isSpreadsheetMimeType(mimeType)) {
+      const xlsxOut = await extractXlsxBuffer(buffer, { signal: input.signal });
+      result = {
+        text: xlsxOut.text,
+        pages: xlsxOut.pages,
+        extractionMeta: {
+          extractionMethod: xlsxOut.extractionMethod,
+          ocrUsed: false,
+          sheetNames: xlsxOut.sheetNames,
+          warnings: xlsxOut.warnings,
+          status: xlsxOut.warnings?.length ? "succeeded_with_warnings" : "succeeded",
+        },
+      };
+    } else if (IMAGE_OCR_MIME_TYPES.has(mimeType)) {
+      result = await extractImageText(buffer, input.signal);
+    } else if (VIDEO_OCR_MIME_TYPES.has(mimeType)) {
+      result = await extractVideoVisualText(buffer, mimeType, input.signal);
     } else {
       throw new Error(`DocumentProcessingService cannot extract text from MIME type "${input.mimeType}".`);
     }

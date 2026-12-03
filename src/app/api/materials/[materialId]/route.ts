@@ -18,6 +18,11 @@ import { deleteStorageObjectSafely } from "@/lib/services/storage-cleanup";
 import { zodError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
 import { ActivityAction, createActivityLog } from "@/lib/activity";
 import { cancelActiveDocumentExtractionForMaterial } from "@/lib/document-extraction";
+import {
+  getSchemaCapabilityCachedOrDefault,
+  hasProcessingJobQueueColumns,
+  PROCESSING_JOB_BASE_SELECT,
+} from "@/lib/schema-compat";
 
 export async function GET(_req: Request, { params }: { params: { materialId: string } }) {
   const user = await getSessionUser();
@@ -52,6 +57,7 @@ export async function GET(_req: Request, { params }: { params: { materialId: str
     let transcript = null;
     let latestTranscriptionJob = null;
     if (material.type === "AUDIO" || material.type === "VIDEO") {
+      const hasQueueCols = await hasProcessingJobQueueColumns();
       [transcript, latestTranscriptionJob] = await Promise.all([
         db.transcript.findUnique({
           where: { materialId: material.id },
@@ -60,6 +66,7 @@ export async function GET(_req: Request, { params }: { params: { materialId: str
         db.processingJob.findFirst({
           where: { materialId: material.id, type: "TRANSCRIPTION" },
           orderBy: { createdAt: "desc" },
+          ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
         }),
       ]);
     }
@@ -201,6 +208,9 @@ export async function DELETE(_req: Request, { params }: { params: { materialId: 
     // Top-down lock hierarchy: lock parent Group FOR SHARE + re-validate membership BEFORE
     // acquiring the per-material advisory lock, then soft-delete and cancel ALL active
     // jobs + record group activity log inside the single atomic transaction.
+    // Warm capability cache safely before entering $transaction so no extra tx probe is needed.
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+
     await db.$transaction(async (tx) => {
       const txAny = tx as unknown as {
         $queryRaw?: unknown;
@@ -238,16 +248,33 @@ export async function DELETE(_req: Request, { params }: { params: { materialId: 
 
       await tx.material.update({ where: { id: params.materialId }, data: { deletedAt: new Date() } });
 
-      await tx.processingJob.updateMany({
-        where: {
-          materialId: params.materialId,
-          status: { in: ["QUEUED", "RUNNING"] },
-        },
-        data: {
-          status: "CANCELLED",
-          completedAt: new Date(),
-        },
-      });
+      const txRaw = tx as unknown as {
+        $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+      };
+      if (
+        getSchemaCapabilityCachedOrDefault("processingJobQueueColumns", hasQueueCols) ||
+        typeof txRaw.$executeRaw !== "function"
+      ) {
+        await tx.processingJob.updateMany({
+          where: {
+            materialId: params.materialId,
+            status: { in: ["QUEUED", "RUNNING"] },
+          },
+          data: {
+            status: "CANCELLED",
+            completedAt: new Date(),
+          },
+        });
+      } else {
+        const cancelledAt = new Date();
+        await txRaw.$executeRaw`
+          UPDATE "ProcessingJob"
+          SET "status" = 'CANCELLED'::"JobStatus",
+              "completedAt" = ${cancelledAt}
+          WHERE "materialId" = ${params.materialId}
+            AND "status" IN ('QUEUED'::"JobStatus", 'RUNNING'::"JobStatus")
+        `;
+      }
 
       if (existing.groupId) {
         await createActivityLog(tx, {

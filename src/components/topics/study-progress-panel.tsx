@@ -45,6 +45,16 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
+export function formatSafeDistance(dateVal?: string | Date | null): string {
+  if (!dateVal) return "—";
+  try {
+    const d = new Date(dateVal);
+    return !isNaN(d.getTime()) ? formatDistanceToNow(d, { addSuffix: true }) : "—";
+  } catch {
+    return "—";
+  }
+}
+
 /**
  * Phase 8.5 & Phase 13 — Real progress summary for a single Topic.
  * Fetches `GET /api/progress?topicId=...` and renders persisted Quiz,
@@ -146,11 +156,7 @@ export function StudyProgressPanel({ topicId }: { topicId: string }) {
           <Stat label="Average score" value={`${quizzes.averageScore}%`} />
           <Stat
             label="Last quiz activity"
-            value={
-              quizzes.latest?.completedAt
-                ? formatDistanceToNow(new Date(quizzes.latest.completedAt), { addSuffix: true })
-                : "—"
-            }
+            value={formatSafeDistance(quizzes.latest?.completedAt)}
           />
         </>
       )}
@@ -160,7 +166,7 @@ export function StudyProgressPanel({ topicId }: { topicId: string }) {
           <Stat label="Tutor messages" value={String(tutor.messages)} />
           <Stat
             label="Last tutor activity"
-            value={tutor.lastActiveAt ? formatDistanceToNow(new Date(tutor.lastActiveAt), { addSuffix: true }) : "—"}
+            value={formatSafeDistance(tutor.lastActiveAt)}
           />
         </>
       )}

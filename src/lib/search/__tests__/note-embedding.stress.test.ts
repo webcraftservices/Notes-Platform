@@ -637,13 +637,23 @@ describe("Empirical Stress Suite: Note Chunking & Invalidation", () => {
 
     it("handles an enormous unbroken string without whitespace (e.g. minified code or base64)", async () => {
       const noteId = "note-unbroken";
+      // tokenizeForChunking splits tokens >240 chars into 120-char sub-tokens
+      // "A".repeat(15000) → 125 sub-tokens of 120 chars each
+      // 125 sub-tokens < DEFAULT_NOTE_CHUNK_WORDS (220), so → 1 chunk
       const giantToken = "A".repeat(15000); // 15,000 char unbroken token
       mockPg.notes.set(noteId, { id: noteId, plainText: giantToken, authorId: "u1" });
 
       const res = await syncNoteChunksAndEmbeddings(noteId, giantToken);
       expect(res.embedded).toBe(true);
+      // 15000 chars / 120 chars per sub-token = 125 sub-tokens, all fit in 1 chunk
       expect(res.chunkCount).toBe(1);
-      expect(mockPg.noteChunks.get(noteId)?.[0]?.content).toBe(giantToken);
+      // The chunk content is the sub-tokens joined with spaces, not the raw giant string
+      const storedContent = mockPg.noteChunks.get(noteId)?.[0]?.content;
+      expect(storedContent).toBeDefined();
+      // All characters must still be "A"s (no data loss) — just split by spaces now
+      expect(storedContent!.replace(/ /g, "")).toBe(giantToken);
+      // The chunk has 125 word-tokens, one per 120-char slice
+      expect(mockPg.noteChunks.get(noteId)?.[0]?.tokenCount).toBe(125);
     });
 
     it("rolls back all staged chunk insertions atomically if a subsequent batch fails", async () => {

@@ -19,8 +19,12 @@ export function getGroupColor(groupId: string) {
 }
 
 /** "OWNER" -> "Owner", "ADMIN" -> "Admin" — used anywhere a MemberRole is shown as UI text. */
-export function formatRoleLabel(role: string): string {
-  return role.charAt(0) + role.slice(1).toLowerCase();
+export function formatRoleLabel(role?: string | null): string {
+  if (!role || typeof role !== "string" || role.trim() === "") {
+    return "Member";
+  }
+  const trimmed = role.trim();
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase();
 }
 
 /** "Physics Study Group" -> "PS", "Physics" -> "PH", "" -> "?" */

@@ -11,6 +11,11 @@ import {
 import { rateLimit } from "@/lib/rate-limit";
 import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN, zodError, jsonError } from "@/lib/api-response";
 import { googleFailureResponse } from "@/lib/google-route-errors";
+import { EntitlementQuotaExceededError } from "@/lib/billing/entitlements";
+import {
+  CostAnomalyThrottleError,
+  EmergencyControlActiveError,
+} from "@/lib/billing/cost-protection";
 
 export async function POST(req: Request) {
   const user = await getSessionUser();
@@ -32,6 +37,18 @@ export async function POST(req: Request) {
     if (err instanceof GoogleFileUnsupportedError) return jsonError(err.message, 415);
     if (err instanceof GoogleDriveNotEnabledError) return jsonError(err.message, 403);
     if (err instanceof GoogleNotConnectedError) return jsonError(err.message, 409);
+    if (err instanceof EmergencyControlActiveError || err instanceof CostAnomalyThrottleError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    if (err instanceof EntitlementQuotaExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resourceType: err.resourceType,
+        available: err.available,
+        required: err.required,
+        plan: err.canonicalPlan,
+      });
+    }
     return googleFailureResponse(err, { route: "integrations/google/import", op: "import", userId: user.id });
   }
 }

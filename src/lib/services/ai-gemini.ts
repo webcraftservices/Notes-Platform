@@ -4,6 +4,7 @@ import type { AIService, AIChatMessage, GenerateNotesInput, GenerateNotesResult,
 import { ServiceNotConfiguredError, AIProviderUnavailableError, AIGenerationFailedError } from "./interfaces";
 import { NOTE_BLOCK_KIND_LABELS, NOTE_BLOCK_KIND_ORDER } from "@/lib/note-block-style";
 import { AzureIdentityUnavailableError } from "@/lib/cloud/azure-identity";
+import { isPlaceholderCredential } from "@/lib/config/credential-hygiene";
 import {
   createGoogleWifAuthClient,
   GoogleWifAuthError,
@@ -625,8 +626,11 @@ export function resolveGeminiAuthConfig(
   const vertexFlag = env.GOOGLE_GENAI_USE_VERTEXAI === "true";
 
   if (requested === "api_key") {
-    if (!env.GOOGLE_AI_API_KEY?.trim()) {
-      throw new ServiceNotConfiguredError("Gemini AIService", ["GOOGLE_AI_API_KEY"]);
+    const apiKey = env.GOOGLE_AI_API_KEY?.trim();
+    if (!apiKey || isPlaceholderCredential(apiKey)) {
+      throw new ServiceNotConfiguredError("Gemini AIService", [
+        "GOOGLE_AI_API_KEY (non-placeholder API key required)",
+      ]);
     }
     return { mode: "api_key" };
   }
@@ -674,7 +678,8 @@ export function resolveGeminiAuthConfig(
     ]);
   }
 
-  if (env.GOOGLE_AI_API_KEY?.trim()) {
+  const apiKey = env.GOOGLE_AI_API_KEY?.trim();
+  if (apiKey && !isPlaceholderCredential(apiKey)) {
     return { mode: "api_key" };
   }
 

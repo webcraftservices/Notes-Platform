@@ -612,10 +612,11 @@ describe("runNoteGenerationJob", () => {
       expect(db.note.update).not.toHaveBeenCalled();
     });
 
-    it("fails when material has unsupported type (e.g. IMAGE)", async () => {
+    it("fails when material has unsupported type (e.g. non-spreadsheet OTHER)", async () => {
       db.material.findUnique.mockResolvedValue({
-        id: "mat-img",
-        type: "IMAGE",
+        id: "mat-other",
+        type: "OTHER",
+        mimeType: "application/octet-stream",
         topicId: "topic-1",
       });
 
@@ -625,10 +626,39 @@ describe("runNoteGenerationJob", () => {
         "job-1",
         "AI_NOTE_GENERATION",
         expect.objectContaining({
-          message: expect.stringContaining("not supported for IMAGE materials"),
+          message: expect.stringContaining("not supported for OTHER materials"),
         }),
         expect.any(String)
       );
+    });
+
+    it("generates notes cleanly from OCR-extracted IMAGE material", async () => {
+      db.material.findUnique.mockResolvedValue({
+        id: "mat-img-1",
+        type: "IMAGE",
+        mimeType: "image/png",
+        topicId: "topic-1",
+        extractedText: "Faraday Law: Induced EMF equals negative rate of change of magnetic flux.",
+        extractedPages: null,
+        processedText: null,
+      });
+
+      await runNoteGenerationJob("job-1");
+
+      expect(aiService.generateNotes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceText: "Faraday Law: Induced EMF equals negative rate of change of magnetic flux.",
+          sourceType: "document",
+        })
+      );
+      expect(aiUsage.recordAIUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          context: expect.objectContaining({
+            materialType: "IMAGE",
+          }),
+        })
+      );
+      expect(jobs.completeJobWithin).toHaveBeenCalledWith(expect.anything(), "job-1", "mat-img-1");
     });
 
     it("fails when material is not attached to a topic", async () => {

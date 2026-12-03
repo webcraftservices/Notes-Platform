@@ -48,6 +48,38 @@ export interface VisionService {
   }>;
 }
 
+export type PageExtractionMethod =
+  | "native"
+  | "ocr"
+  | "hybrid"
+  | "exceljs"
+  | "csv-parse"
+  | "pptx-xml"
+  | "failed"
+  | "empty";
+
+export interface ExtractedDocumentPage {
+  pageNumber: number;
+  text: string;
+  method?: PageExtractionMethod;
+  ocrUsed?: boolean;
+  confidence?: number;
+  label?: string;
+}
+
+export interface ExtractionMetadataSummary {
+  extractionMethod: string;
+  ocrUsed: boolean;
+  ocrPageCount?: number;
+  averageOcrConfidence?: number;
+  partialSuccess?: boolean;
+  warnings?: string[];
+  sheetNames?: string[];
+  nativeWordCount?: number;
+  ocrWordCount?: number;
+  status?: "succeeded" | "succeeded_with_warnings" | "partial_success";
+}
+
 export interface DocumentProcessingService {
   extractText(input: {
     storageKey: string;
@@ -55,9 +87,12 @@ export interface DocumentProcessingService {
     signal?: AbortSignal;
   }): Promise<{
     text: string;
-    pages?: { pageNumber: number; text: string }[];
+    pages?: ExtractedDocumentPage[];
+    extractionMeta?: ExtractionMetadataSummary;
   }>;
 }
+
+export const EMBEDDING_DIMENSIONS = 1536;
 
 export interface EmbeddingResult {
   vectors: number[][];

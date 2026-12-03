@@ -93,7 +93,19 @@ export class LocalStorageService implements StorageService {
 
 /** Prevents path traversal — keys may only contain segments of safe characters. */
 function sanitizeKey(key: string): string {
-  const segments = key.split("/").filter(Boolean);
+  if (!key || typeof key !== "string" || key.trim() === "") {
+    throw new Error("Invalid storage key: empty");
+  }
+  // Reject null bytes and non-printable control characters immediately
+  if (/[\x00-\x1f\x7f]/.test(key)) {
+    throw new Error("Invalid storage key: control character detected");
+  }
+  // Normalize Windows-style backslashes to forward slashes for segment parsing
+  const normalized = key.replace(/\\/g, "/");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0) {
+    throw new Error("Invalid storage key: empty");
+  }
   for (const segment of segments) {
     if (segment === "." || segment === "..") {
       throw new Error(`Invalid storage key segment: ${segment}`);

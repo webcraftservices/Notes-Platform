@@ -1224,4 +1224,65 @@ describe("storage-cleanup durable PostgreSQL recovery & safety guards", () => {
     expect(prevAttempt.deleted).toBe(false);
     expect(prevAttempt.skippedReason).toBe("active_material_protected");
   });
+
+  it("11. simulates full process restart after persistence and clears in-memory claimToken on operational reset", async () => {
+    const deleteObject = vi.fn().mockRejectedValueOnce(new Error("R2 503 during initial delete"));
+    storageMocks.getStorageService.mockReturnValue({ deleteObject });
+
+    // Process 1 fails inline deletion -> persists into durable OrphanStorageCleanup DB store
+    const initial = await deleteStorageObjectSafely("materials/u-proc/restart-recovery.pdf", {
+      route: "/api/materials/[materialId]/DELETE",
+      op: "delete-material-object",
+      userId: "u-proc",
+    });
+    expect(initial.deleted).toBe(false);
+    expect(initial.reconciliationRecorded).toBe(true);
+    expect(pgStore.orphans.size).toBe(1);
+
+    // Simulate Process 1 terminating and Process 2 starting fresh (all in-memory Maps wiped)
+    _resetPendingOrphanStorageCleanupsForTesting();
+
+    const recoveredQueue = await getDurableOrphanStorageCleanups();
+    expect(recoveredQueue).toHaveLength(1);
+    expect(recoveredQueue[0]?.persistedInDb).toBe(true);
+    expect(recoveredQueue[0]?.storageKey).toBe("materials/u-proc/restart-recovery.pdf");
+
+    // Process 2 succeeds cleanly once R2 recovers
+    deleteObject.mockResolvedValueOnce(undefined);
+    const retryRes = await retryPendingOrphanStorageCleanups({
+      forceDue: true,
+      workerId: "process-2-worker",
+    });
+    expect(retryRes).toEqual({ attempted: 1, cleaned: 1, remaining: 0 });
+    expect(pgStore.orphans.size).toBe(0);
+
+    // Also verify resetExhaustedOrphanStorageCleanup clears stale claimToken in in-memory fallback mode
+    const { markSchemaCapability, resetSchemaCapabilitiesForTesting } = await import(
+      "@/lib/schema-compat"
+    );
+    const memKey = "materials/u-mem/exhausted-mem.pdf";
+    markSchemaCapability("orphanStorageCleanupTable", false);
+    try {
+      await scheduleDurableOrphanCleanup({
+        storageKey: memKey,
+        route: "/api/test",
+        op: "mem-reset-test",
+        userId: "u-mem",
+        error: "err",
+      });
+      const memClaim = await claimOrphanStorageCleanup(memKey, "worker-mem", 60_000, "stale-mem-token");
+      expect(memClaim.claimed).toBe(true);
+      await releaseOrphanStorageCleanupClaim(memKey, "worker-mem", {
+        claimToken: "stale-mem-token",
+        incrementAttempts: true,
+      });
+      await claimOrphanStorageCleanup(memKey, "worker-mem-2", 60_000, "held-mem-token");
+      await resetExhaustedOrphanStorageCleanup(memKey);
+      // After reset, claimToken must be cleared so an inline caller is not blocked by stale token
+      const cleared = await clearOrphanCleanupRecord(memKey);
+      expect(cleared).toBe(true);
+    } finally {
+      resetSchemaCapabilitiesForTesting();
+    }
+  });
 });

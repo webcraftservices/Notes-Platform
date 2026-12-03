@@ -109,35 +109,27 @@ describe("assertAiTutorEntitlement", () => {
     vi.resetAllMocks();
   });
 
-  it("rejects with AITutorNotEnabledError when the user's plan has aiTutor: false", async () => {
+  it("allows AI Tutor on FREE (30 msgs/mo quota) and defaults unsubscribed users to FREE", async () => {
     db.subscription.findUnique.mockResolvedValue({ plan: "FREE" });
-    expect(getPlanLimits("FREE").advancedFeatures.aiTutor).toBe(false);
+    expect(getPlanLimits("FREE").advancedFeatures.aiTutor).toBe(true);
+    expect(getPlanLimits("FREE").aiTutorMessagesPerMonth).toBe(30);
+    await expect(assertAiTutorEntitlement("user-1")).resolves.toBeUndefined();
 
-    await expect(assertAiTutorEntitlement("user-1")).rejects.toThrow(AITutorNotEnabledError);
-  });
-
-  it("defaults an unsubscribed user (no Subscription row) to FREE, which does not have aiTutor", async () => {
     db.subscription.findUnique.mockResolvedValue(null);
-
-    await expect(assertAiTutorEntitlement("user-1")).rejects.toThrow(AITutorNotEnabledError);
+    await expect(assertAiTutorEntitlement("user-1")).resolves.toBeUndefined();
   });
 
-  it("allows a plan with aiTutor: true", async () => {
+  it("allows a paid plan (STUDENT -> PLUS / PRO) with aiTutor: true", async () => {
     db.subscription.findUnique.mockResolvedValue({ plan: "STUDENT" });
     expect(getPlanLimits("STUDENT").advancedFeatures.aiTutor).toBe(true);
+    expect(getPlanLimits("STUDENT").aiTutorMessagesPerMonth).toBe(300);
 
     await expect(assertAiTutorEntitlement("user-1")).resolves.toBeUndefined();
   });
 
-  it("carries the plan on the thrown error so the route layer can report it", async () => {
-    db.subscription.findUnique.mockResolvedValue({ plan: "FREE" });
-
-    let caught: unknown;
-    await assertAiTutorEntitlement("user-1").catch((err) => {
-      caught = err;
-    });
-
-    expect(caught).toBeInstanceOf(AITutorNotEnabledError);
-    expect((caught as AITutorNotEnabledError).plan).toEqual(getPlanLimits("FREE"));
+  it("AITutorNotEnabledError carries the plan metadata cleanly", () => {
+    const err = new AITutorNotEnabledError(getPlanLimits("FREE"));
+    expect(err).toBeInstanceOf(AITutorNotEnabledError);
+    expect(err.plan).toEqual(getPlanLimits("FREE"));
   });
 });

@@ -1,10 +1,26 @@
+import { cache } from "react";
 import { getServerSession } from "next-auth";
 import { notFound, redirect } from "next/navigation";
+import { nanoid } from "nanoid";
 import type { MemberRole, Prisma, GroupMember } from "@prisma/client";
 import { authOptions } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { roleMeetsMinimum } from "@/lib/group-role";
+import {
+  hasNoteExternalRefColumn,
+  hasProcessingJobQueueColumns,
+  NOTE_BASE_SELECT,
+  PROCESSING_JOB_BASE_SELECT,
+} from "@/lib/schema-compat";
 import { assertSubjectScopeInvariant, resolveSubjectOwner, SubjectScopeInvariantError } from "@/lib/subject-scope";
+
+// React's cache function provides per-request memoization in the RSC runtime.
+// Outside react-server (e.g., Node CJS / Vitest), fall back to an un-memoized passthrough
+// so zero-arg helpers like requireUser/getSessionUser never share state across requests.
+const reactCache =
+  typeof cache === "function"
+    ? cache
+    : (<T extends (...args: any[]) => any>(fn: T): T => fn);
 
 // Re-exported so Phase 6.4+ Subject create/update routes can import the
 // scope invariant from the same place they already import everything else
@@ -32,17 +48,17 @@ export class NotAuthorizedError extends Error {
 }
 
 /** For server components. Redirects to sign-in if there's no session. */
-export async function requireUser() {
+export const requireUser = reactCache(async () => {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) redirect("/sign-in");
   return session.user;
-}
+});
 
 /** For route handlers. Returns null instead of redirecting. */
-export async function getSessionUser() {
+export const getSessionUser = reactCache(async () => {
   const session = await getServerSession(authOptions);
   return session?.user?.id ? session.user : null;
-}
+});
 
 /**
  * Each user currently has exactly one personal workspace (created at
@@ -50,19 +66,78 @@ export async function getSessionUser() {
  * Phase 2 feature — this helper is the single place that assumption lives,
  * so relaxing it later is a one-file change.
  */
-export async function getPrimaryWorkspace(userId: string) {
+export const getPrimaryWorkspace = reactCache(async (userId: string) => {
+  if (!userId || !userId.trim()) {
+    throw new NotAuthorizedError();
+  }
+
   const membership = await db.workspaceMember.findFirst({
-    where: { userId },
+    where: {
+      userId,
+      user: { deletedAt: null },
+      workspace: { deletedAt: null },
+    },
     include: { workspace: true },
     orderBy: { joinedAt: "asc" },
   });
-  if (!membership) {
-    throw new Error(
-      `User ${userId} has no workspace. Every account should get one at signup — check auth.ts events.createUser.`
-    );
+  if (membership?.workspace) {
+    return membership.workspace;
   }
-  return membership.workspace;
-}
+
+  // Verify the user exists and is active (deletedAt: null) before auto-provisioning.
+  // Soft-deleted users still satisfy the Workspace.ownerId foreign key, so without this guard
+  // an unexpired JWT for a deactivated account would mint a new workspace instead of failing closed.
+  const activeUser = await db.user.findFirst({
+    where: { id: userId, deletedAt: null },
+    select: { id: true },
+  });
+  if (!activeUser) {
+    throw new NotAuthorizedError();
+  }
+
+  // Self-healing: if an authenticated active user exists in DB but has no workspace
+  // (e.g. interrupted OAuth signup, legacy account, or migration gap),
+  // auto-provision a default personal workspace for that exact userId.
+  console.warn(
+    `[getPrimaryWorkspace] User ${userId} has no workspace. Auto-provisioning personal workspace.`
+  );
+  try {
+    const newWorkspace = await db.workspace.create({
+      data: {
+        name: "My Workspace",
+        slug: `ws-${nanoid(10)}`,
+        ownerId: userId,
+        mode: "STUDY",
+        members: { create: { userId, role: "OWNER" } },
+      },
+    });
+    return newWorkspace;
+  } catch (err) {
+    // If a concurrent request created the workspace, retry finding it for this userId only
+    const fallbackMembership = await db.workspaceMember.findFirst({
+      where: {
+        userId,
+        user: { deletedAt: null },
+        workspace: { deletedAt: null },
+      },
+      include: { workspace: true },
+      orderBy: { joinedAt: "asc" },
+    });
+    if (fallbackMembership?.workspace) {
+      return fallbackMembership.workspace;
+    }
+    // Fail closed if userId does not correspond to a valid User row (FK violation P2003)
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "code" in err &&
+      (err as { code?: unknown }).code === "P2003"
+    ) {
+      throw new NotAuthorizedError();
+    }
+    throw err;
+  }
+});
 
 async function userIsWorkspaceMember(workspaceId: string, userId: string) {
   const membership = await db.workspaceMember.findUnique({
@@ -464,10 +539,19 @@ export async function getAccessibleMaterialByStorageKey(storageKey: string, user
  * fallback keeps that path safe too even though nothing exposes it yet.
  */
 export async function getAccessibleNote(noteId: string, userId: string) {
-  const note = await db.note.findUnique({
-    where: { id: noteId, deletedAt: null },
-    include: { topic: { include: { chapter: { include: { subject: true } } } } },
-  });
+  const includeExternalRef = await hasNoteExternalRefColumn();
+  const note = includeExternalRef
+    ? await db.note.findUnique({
+        where: { id: noteId, deletedAt: null },
+        include: { topic: { include: { chapter: { include: { subject: true } } } } },
+      })
+    : await db.note.findUnique({
+        where: { id: noteId, deletedAt: null },
+        select: {
+          ...NOTE_BASE_SELECT,
+          topic: { include: { chapter: { include: { subject: true } } } },
+        },
+      });
   if (!note) return null;
   if (note.topic) {
     if (
@@ -568,7 +652,11 @@ export async function requireQuiz(quizId: string, userId: string) {
  * are, since a job represents one user's own in-flight action (spec §49).
  */
 export async function getAccessibleProcessingJob(jobId: string, userId: string) {
-  const job = await db.processingJob.findUnique({ where: { id: jobId } });
+  const hasQueueColumns = await hasProcessingJobQueueColumns();
+  const job = await db.processingJob.findUnique({
+    where: { id: jobId },
+    ...(hasQueueColumns ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
+  });
   if (!job) return null;
   if (job.userId !== userId) throw new NotAuthorizedError();
   return job;
@@ -838,4 +926,23 @@ export async function findUserByNormalizedEmail(email: string) {
   return db.user.findFirst({
     where: { email: { equals: email, mode: "insensitive" }, deletedAt: null },
   });
+}
+
+/**
+ * Verifies that `userId` holds an active platform billing admin role
+ * (`BILLING_ADMIN` or `SUPER_ADMIN`) directly against PostgreSQL.
+ */
+export async function requireBillingAdmin(userId: string) {
+  const user = await db.user.findFirst({
+    where: {
+      id: userId,
+      deletedAt: null,
+      platformRole: { in: ["BILLING_ADMIN", "SUPER_ADMIN"] },
+    },
+    select: { id: true, email: true, platformRole: true },
+  });
+  if (!user) {
+    throw new NotAuthorizedError();
+  }
+  return user;
 }

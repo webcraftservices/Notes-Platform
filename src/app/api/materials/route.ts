@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { nanoid } from "nanoid";
 import { db } from "@/lib/db";
 import { MATERIAL_LIST_SELECT } from "@/lib/material-list-select";
 import {
@@ -13,9 +14,20 @@ import {
   resolveMaterialScope,
   ScopeNotFoundError,
 } from "@/lib/materials-scope";
-import { zodError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
+import { zodError, jsonError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
 import type { Prisma } from "@prisma/client";
 import { ActivityAction, createActivityLog } from "@/lib/activity";
+import {
+  EntitlementQuotaExceededError,
+  finalizeReservation,
+  releaseReservation,
+  reserveQuota,
+} from "@/lib/billing/entitlements";
+import {
+  assertCostProtectionClear,
+  CostAnomalyThrottleError,
+  EmergencyControlActiveError,
+} from "@/lib/billing/cost-protection";
 
 export async function GET(req: Request) {
   const user = await getSessionUser();
@@ -89,10 +101,9 @@ export async function POST(req: Request) {
   if (!parsed.success) return zodError(parsed.error);
   const { title, url, ...scopeInput } = parsed.data;
 
-  const workspace = await getPrimaryWorkspace(user.id);
-
   let scope;
   try {
+    const workspace = await getPrimaryWorkspace(user.id);
     scope = await resolveMaterialScope(scopeInput, user.id, workspace.id);
   } catch (err) {
     if (err instanceof ScopeNotFoundError) return NOT_FOUND();
@@ -105,6 +116,52 @@ export async function POST(req: Request) {
   // deliberate scope boundary, not a missing feature: real link import
   // (spec §31 — fetch, extract, index) belongs with the RAG pipeline in
   // Phase 5, where indexing already has to exist for every material type.
+  try {
+    await assertCostProtectionClear({
+      userId: user.id,
+      controlKey: "EMERGENCY_DISABLE_UPLOADS",
+      operation: "material-link-create",
+    });
+  } catch (err) {
+    if (err instanceof EmergencyControlActiveError || err instanceof CostAnomalyThrottleError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    throw err;
+  }
+
+  const linkOperationId = `material-upload:link:${nanoid(16)}`;
+  const dbAny = db as unknown as {
+    $transaction?: unknown;
+    entitlementBucket?: { findMany?: unknown };
+  };
+  let reserved = false;
+  if (
+    typeof dbAny.$transaction === "function" &&
+    typeof dbAny.entitlementBucket?.findMany === "function"
+  ) {
+    try {
+      await reserveQuota({
+        userId: user.id,
+        resourceType: "MATERIAL_UPLOAD",
+        quantity: 1,
+        operationId: linkOperationId,
+        ttlMs: 5 * 60 * 1000,
+      });
+      reserved = true;
+    } catch (err) {
+      if (err instanceof EntitlementQuotaExceededError) {
+        return jsonError(err.message, err.status, {
+          code: err.code,
+          resourceType: err.resourceType,
+          available: err.available,
+          required: err.required,
+          plan: err.canonicalPlan,
+        });
+      }
+      throw err;
+    }
+  }
+
   let material;
   try {
     material = await db.$transaction(async (tx) => {
@@ -163,9 +220,22 @@ export async function POST(req: Request) {
       return created;
     });
   } catch (err) {
+    if (reserved) {
+      await releaseReservation({
+        operationId: linkOperationId,
+        reason: "Link material creation failed",
+      }).catch(() => undefined);
+    }
     if (err instanceof ScopeNotFoundError) return NOT_FOUND();
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
     throw err;
+  }
+
+  if (reserved) {
+    await finalizeReservation({
+      operationId: linkOperationId,
+      actualQuantity: 1,
+    }).catch(() => undefined);
   }
 
   return NextResponse.json({ material }, { status: 201 });

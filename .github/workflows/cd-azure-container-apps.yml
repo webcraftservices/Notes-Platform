@@ -37,6 +37,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Guard production deployment branch
+        if: ${{ github.event.inputs.environment == 'production' }}
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "ERROR: Production deployments are strictly restricted to the 'main' branch (current ref: ${{ github.ref }})."
+            exit 1
+          fi
+
       - name: Setup Node.js 22.22.2
         uses: actions/setup-node@v4
         with:
@@ -126,6 +134,8 @@ jobs:
               stripePriceIdPro="${{ vars.STRIPE_PRICE_ID_PRO }}" \
               stripePriceIdTeam="${{ vars.STRIPE_PRICE_ID_TEAM }}" \
               stripePriceIdInstitution="${{ vars.STRIPE_PRICE_ID_INSTITUTION }}" \
+              redisHostPort="${{ vars.REDIS_HOST_PORT }}" \
+              workerScaleQueueLength="${{ vars.WORKER_SCALE_QUEUE_LENGTH || '5' }}" \
               releaseVersion="${TAG}"
 
       - name: Execute database migration job before traffic cutover
@@ -199,7 +209,22 @@ jobs:
               stripePriceIdPro="${{ vars.STRIPE_PRICE_ID_PRO }}" \
               stripePriceIdTeam="${{ vars.STRIPE_PRICE_ID_TEAM }}" \
               stripePriceIdInstitution="${{ vars.STRIPE_PRICE_ID_INSTITUTION }}" \
+              redisHostPort="${{ vars.REDIS_HOST_PORT }}" \
+              workerScaleQueueLength="${{ vars.WORKER_SCALE_QUEUE_LENGTH || '5' }}" \
               releaseVersion="${TAG}"
+
+      - name: Verify zenote-worker provisioning status
+        run: |
+          set -euo pipefail
+          RG="${{ vars.AZURE_RESOURCE_GROUP }}"
+          WORKER_APP="zenote-${{ steps.meta.outputs.env_name }}-worker"
+          echo "Verifying worker provisioning state: $WORKER_APP"
+          STATUS=$(az containerapp show --name "$WORKER_APP" --resource-group "$RG" --query properties.provisioningState -o tsv)
+          echo "Worker provisioning state: $STATUS"
+          if [ "$STATUS" != "Succeeded" ]; then
+            echo "ERROR: Worker container app '$WORKER_APP' provisioning failed with state '$STATUS'!"
+            exit 1
+          fi
 
       - name: Post-deploy HTTP readiness & security header smoke check
         if: ${{ github.event.inputs.run_smoke_check != false }}

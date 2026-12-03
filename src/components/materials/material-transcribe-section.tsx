@@ -69,11 +69,31 @@ export function MaterialTranscribeSection({
 
   useEffect(() => {
     if (!isActive) {
-      if (pollRef.current) clearInterval(pollRef.current);
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = undefined;
+      }
       return;
     }
 
     let es: EventSource | null = null;
+    let completed = false;
+
+    const stopAll = () => {
+      if (pollRef.current) {
+        clearInterval(pollRef.current);
+        pollRef.current = undefined;
+      }
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          // Ignore
+        }
+        es = null;
+      }
+    };
+
     const refreshMaterial = async () => {
       const res = await fetch(`/api/materials/${materialId}`);
       if (!res.ok) return;
@@ -82,6 +102,21 @@ export function MaterialTranscribeSection({
       if (data.transcript) {
         setTranscript({ language: data.transcript.language, segments: data.transcript.segments });
       }
+      if (
+        data.latestTranscriptionJob?.status === "SUCCEEDED" ||
+        data.latestTranscriptionJob?.status === "FAILED" ||
+        data.latestTranscriptionJob?.status === "CANCELLED"
+      ) {
+        completed = true;
+        stopAll();
+      }
+    };
+
+    const startPollingFallback = () => {
+      if (pollRef.current || completed) return;
+      pollRef.current = setInterval(() => {
+        void refreshMaterial();
+      }, POLL_MS);
     };
 
     if (typeof EventSource === "function" && job?.id) {
@@ -99,11 +134,16 @@ export function MaterialTranscribeSection({
                 error: parsed.job.error ?? null,
               });
               if (parsed.job.status === "SUCCEEDED") {
+                completed = true;
+                stopAll();
                 void refreshMaterial();
+              } else if (parsed.job.status === "FAILED" || parsed.job.status === "CANCELLED") {
+                completed = true;
+                stopAll();
               }
             }
           } catch {
-            // Fallback polling handles state recovery
+            // Malformed event payload; keep listening
           }
         });
         es.onerror = () => {
@@ -113,24 +153,20 @@ export function MaterialTranscribeSection({
             // Ignore
           }
           es = null;
+          // Activate polling strictly as fallback when SSE reports an error
+          startPollingFallback();
         };
       } catch {
         es = null;
+        startPollingFallback();
       }
+    } else {
+      // EventSource not supported in environment; use polling fallback
+      startPollingFallback();
     }
 
-    pollRef.current = setInterval(() => {
-      void refreshMaterial();
-    }, POLL_MS);
     return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-      if (es) {
-        try {
-          es.close();
-        } catch {
-          // Ignore
-        }
-      }
+      stopAll();
     };
   }, [isActive, job?.id, materialId]);
 

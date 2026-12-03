@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getSessionUser, getAccessibleTopic, NotAuthorizedError } from "@/lib/access";
 import { getOrCreateTopicNote } from "@/lib/notes";
-import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
+import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN, jsonError } from "@/lib/api-response";
+import { StructuralLimitExceededError } from "@/lib/billing/structural-limits";
 
 /**
  * Phase 3 keeps the UI to one note per topic — the schema (Note.topicId is
@@ -25,6 +26,14 @@ export async function GET(_req: Request, { params }: { params: { topicId: string
     return NextResponse.json({ note });
   } catch (err) {
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
+    if (err instanceof StructuralLimitExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resource: err.resource,
+        currentCount: err.currentCount,
+        limit: err.limit,
+      });
+    }
     throw err;
   }
 }

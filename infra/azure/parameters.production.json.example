@@ -36,6 +36,12 @@
     "webMinReplicas": { "value": 2 },
     "webMaxReplicas": { "value": 6 },
     "workerMinReplicas": { "value": 2 },
-    "workerMaxReplicas": { "value": 4 }
+    "workerMaxReplicas": { "value": 4 },
+    "enableWorkerAutoscaling": { "value": true },
+    "workerScaleQueueLength": { "value": 5 },
+    "workerScalingPollingInterval": { "value": 30 },
+    "workerScalingCooldownPeriod": { "value": 300 },
+    "redisHostPort": { "value": "prime-bluejay-312074.upstash.io:6379" },
+    "redisEnableTls": { "value": true }
   }
 }

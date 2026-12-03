@@ -20,6 +20,11 @@ import { exportOrSyncNoteWithGoogleDocs } from "@/lib/google-note-sync";
 import { createJobIfNoneActiveWithin } from "@/lib/processing-jobs";
 import { dispatchProcessingJob } from "@/lib/queue/dispatcher";
 import {
+  CONNECTED_ACCOUNT_BASE_SELECT,
+  hasConnectedAccountWatchColumns,
+  hasNoteExternalRefColumn,
+} from "@/lib/schema-compat";
+import {
   getGoogleDriveService,
   type DriveChange,
 } from "@/lib/services/google-drive";
@@ -135,7 +140,12 @@ export interface EnsureWatchChannelResult {
   resourceId: string | null;
   expiresAt: Date | null;
   changesPageToken: string;
-  reason?: "reused_active" | "registered" | "webhook_requires_https" | "webhook_url_missing";
+  reason?:
+    | "reused_active"
+    | "registered"
+    | "webhook_requires_https"
+    | "webhook_url_missing"
+    | "watch_columns_missing";
 }
 
 /**
@@ -149,6 +159,16 @@ export async function ensureDriveWatchChannel(
     webhookAddress?: string;
   } = {}
 ): Promise<EnsureWatchChannelResult> {
+  if (!(await hasConnectedAccountWatchColumns())) {
+    return {
+      watchRegistered: false,
+      channelId: null,
+      resourceId: null,
+      expiresAt: null,
+      changesPageToken: "",
+      reason: "watch_columns_missing",
+    };
+  }
   const account = await db.connectedAccount.findFirst({
     where: { userId, provider: PROVIDER, revokedAt: null },
     orderBy: { connectedAt: "desc" },
@@ -298,6 +318,9 @@ export async function renewExpiringWatchChannels(
   renewed: number;
   failed: number;
 }> {
+  if (!(await hasConnectedAccountWatchColumns())) {
+    return { checked: 0, renewed: 0, failed: 0 };
+  }
   const cutoff = new Date(Date.now() + thresholdMs);
   const expiringAccounts = await db.connectedAccount.findMany({
     where: {
@@ -352,15 +375,18 @@ async function collectTargetedChangesOnExpiredToken(
   accessToken: string
 ): Promise<DriveChange[]> {
   const drive = getGoogleDriveService();
+  const noteExternalRefSupported = await hasNoteExternalRefColumn();
   const [materials, notes] = await Promise.all([
     db.material.findMany({
       where: { ownerId: userId, deletedAt: null },
       select: { externalRef: true },
     }),
-    db.note.findMany({
-      where: { authorId: userId, deletedAt: null },
-      select: { externalRef: true },
-    }),
+    noteExternalRefSupported
+      ? db.note.findMany({
+          where: { authorId: userId, deletedAt: null },
+          select: { externalRef: true },
+        })
+      : Promise.resolve([] as Array<{ externalRef: Prisma.JsonValue | null }>),
   ]);
 
   const trackedFileIds = new Set<string>();
@@ -463,24 +489,37 @@ async function executeUserDriveSync(
 ): Promise<GoogleDriveSyncSummary> {
   await assertGoogleDriveSyncAllowed(userId);
 
-  const account = await db.connectedAccount.findFirst({
+  const [watchColsSupported, noteExternalRefSupported] = await Promise.all([
+    hasConnectedAccountWatchColumns(),
+    hasNoteExternalRefColumn(),
+  ]);
+
+  const account = (await db.connectedAccount.findFirst({
     where: { userId, provider: PROVIDER, revokedAt: null },
     orderBy: { connectedAt: "desc" },
-  });
+    ...(watchColsSupported ? {} : { select: CONNECTED_ACCOUNT_BASE_SELECT }),
+  })) as {
+    id: string;
+    changesPageToken?: string | null;
+    watchChannelId?: string | null;
+    watchExpiresAt?: Date | null;
+  } | null;
   if (!account) {
     throw new GoogleNotConnectedError();
   }
 
-  await db.connectedAccount.update({
-    where: { id: account.id },
-    data: { syncStatus: "SYNCING", lastSyncError: null },
-  });
+  if (watchColsSupported) {
+    await db.connectedAccount.update({
+      where: { id: account.id },
+      data: { syncStatus: "SYNCING", lastSyncError: null },
+    });
+  }
 
   try {
     const accessToken = await withDriveSyncRetry(() => getValidGoogleAccessToken(userId));
     const drive = getGoogleDriveService();
 
-    let pageToken = account.changesPageToken;
+    let pageToken = watchColsSupported ? account.changesPageToken ?? null : null;
     let pageTokenReset = false;
     const allChanges: DriveChange[] = [];
     let newStartPageToken: string | undefined;
@@ -543,10 +582,12 @@ async function executeUserDriveSync(
         db.material.findMany({
           where: { ownerId: userId, deletedAt: null },
         }),
-        db.note.findMany({
-          where: { authorId: userId, deletedAt: null },
-          select: { id: true, externalRef: true },
-        }),
+        noteExternalRefSupported
+          ? db.note.findMany({
+              where: { authorId: userId, deletedAt: null },
+              select: { id: true, externalRef: true },
+            })
+          : Promise.resolve([] as Array<{ id: string; externalRef: Prisma.JsonValue | null }>),
       ]);
 
       const importJobPromises: Promise<void>[] = [];
@@ -690,16 +731,22 @@ async function executeUserDriveSync(
 
     await db.connectedAccount.update({
       where: { id: account.id },
-      data: {
-        changesPageToken: finalPageToken,
-        lastSyncedAt: new Date(),
-        syncStatus: "IDLE",
-        lastSyncError: null,
-      },
+      data: watchColsSupported
+        ? {
+            changesPageToken: finalPageToken,
+            lastSyncedAt: new Date(),
+            syncStatus: "IDLE",
+            lastSyncError: null,
+          }
+        : {
+            lastSyncedAt: new Date(),
+          },
+      ...(watchColsSupported ? {} : { select: { id: true } }),
     });
 
     // Proactively renew the watch channel if it is approaching expiration.
     if (
+      watchColsSupported &&
       account.watchChannelId &&
       account.watchExpiresAt &&
       account.watchExpiresAt.getTime() - Date.now() <= WATCH_RENEWAL_THRESHOLD_MS
@@ -730,15 +777,17 @@ async function executeUserDriveSync(
         ? err.publicMessage
         : "Google Drive incremental synchronization failed.";
 
-    await db.connectedAccount
-      .update({
-        where: { id: account.id },
-        data: {
-          syncStatus: errorStatus,
-          lastSyncError: errorMessage,
-        },
-      })
-      .catch(() => undefined);
+    if (watchColsSupported) {
+      await db.connectedAccount
+        .update({
+          where: { id: account.id },
+          data: {
+            syncStatus: errorStatus,
+            lastSyncError: errorMessage,
+          },
+        })
+        .catch(() => undefined);
+    }
 
     throw err;
   }
@@ -816,6 +865,14 @@ export async function handleGoogleDriveWebhook(
       };
     }
     parsedMessageNumber = BigInt(rawMessageNum);
+  }
+
+  if (!(await hasConnectedAccountWatchColumns())) {
+    return {
+      ok: false,
+      httpStatus: 404,
+      error: "Watch channel not found or inactive.",
+    };
   }
 
   const account = await db.connectedAccount.findFirst({

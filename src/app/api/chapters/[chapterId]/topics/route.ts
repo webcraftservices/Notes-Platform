@@ -7,7 +7,11 @@ import {
   NotAuthorizedError,
 } from "@/lib/access";
 import { createTopicSchema } from "@/lib/validation/hierarchy";
-import { zodError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
+import { zodError, jsonError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
+import {
+  assertCanCreateTopic,
+  StructuralLimitExceededError,
+} from "@/lib/billing/structural-limits";
 
 export async function GET(_req: Request, { params }: { params: { chapterId: string } }) {
   const user = await getSessionUser();
@@ -39,6 +43,10 @@ export async function POST(req: Request, { params }: { params: { chapterId: stri
   try {
     const chapter = await getAccessibleChapter(params.chapterId, user.id);
     if (!chapter) return NOT_FOUND();
+
+    if (!chapter.subject?.groupId) {
+      await assertCanCreateTopic(user.id);
+    }
 
     const groupId = chapter.subject?.groupId ?? null;
     if (groupId) {
@@ -89,6 +97,14 @@ export async function POST(req: Request, { params }: { params: { chapterId: stri
     return NextResponse.json({ topic }, { status: 201 });
   } catch (err) {
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
+    if (err instanceof StructuralLimitExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resource: err.resource,
+        currentCount: err.currentCount,
+        limit: err.limit,
+      });
+    }
     throw err;
   }
 }

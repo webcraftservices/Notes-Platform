@@ -41,6 +41,7 @@ describe("provisionNewUser", () => {
       where: { userId: "user-auto-tx" },
       update: {},
       create: { userId: "user-auto-tx", plan: "FREE" },
+      select: { id: true, plan: true },
     });
     expect(db.workspaceMember.findFirst).toHaveBeenCalledWith({
       where: { userId: "user-auto-tx" },
@@ -78,6 +79,7 @@ describe("provisionNewUser", () => {
       where: { userId: "user-in-tx" },
       update: {},
       create: { userId: "user-in-tx", plan: "FREE" },
+      select: { id: true, plan: true },
     });
     expect(mockTx.workspace.create).toHaveBeenCalledWith(
       expect.objectContaining({

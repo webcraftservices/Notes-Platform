@@ -7,11 +7,24 @@ import {
 } from "@/lib/access";
 import { buildNotePlainText } from "@/lib/search/tiptap-text";
 import { syncNoteSearchIndex } from "@/lib/search/note-embedding";
+import { assertCanCreateSavedNote } from "@/lib/billing/structural-limits";
+import {
+  getSchemaCapabilityCachedOrDefault,
+  hasNoteExternalRefColumn,
+  isMissingSchemaColumnError,
+  markSchemaCapability,
+  NOTE_BASE_SELECT as SHARED_NOTE_BASE_SELECT,
+  resetSchemaCapabilitiesForTesting,
+} from "@/lib/schema-compat";
 
 export interface GetOrCreateTopicNoteOptions {
   tx?: Prisma.TransactionClient;
   deferIndexSync?: boolean;
 }
+
+export type TopicNoteResult = Prisma.NoteGetPayload<{
+  include: { blocks: { orderBy: { order: "asc" } } };
+}>;
 
 type TopicWithOptionalAncestors = Pick<Topic, "id" | "name"> & {
   deletedAt?: Date | null;
@@ -24,10 +37,25 @@ type TopicWithOptionalAncestors = Pick<Topic, "id" | "name"> & {
   } | null;
 };
 
+const NOTE_BASE_SELECT = {
+  ...SHARED_NOTE_BASE_SELECT,
+  blocks: { orderBy: { order: "asc" as const } },
+} as const;
+
+const NOTE_WITH_EXTERNAL_REF_SELECT = {
+  ...NOTE_BASE_SELECT,
+  externalRef: true,
+} as const;
+
+export function resetNotesSchemaCacheForTesting() {
+  resetSchemaCapabilitiesForTesting();
+}
+
 async function runGetOrCreateInClient(
   client: Prisma.TransactionClient | typeof db,
   topic: TopicWithOptionalAncestors,
-  userId: string
+  userId: string,
+  includeExternalRef: boolean
 ) {
   const lockable = client as unknown as {
     $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
@@ -101,22 +129,40 @@ async function runGetOrCreateInClient(
     }
   }
 
-  let note = await client.note.findFirst({
+  const noteClient = (
+    client as unknown as {
+      note: {
+        findFirst: (args: unknown) => Promise<unknown>;
+        create: (args: unknown) => Promise<unknown>;
+      };
+    }
+  ).note;
+  const select = includeExternalRef ? NOTE_WITH_EXTERNAL_REF_SELECT : NOTE_BASE_SELECT;
+  let note = (await noteClient.findFirst({
     where: { topicId: topic.id, deletedAt: null },
-    include: { blocks: { orderBy: { order: "asc" } } },
-  });
+    select,
+  })) as ({ id: string; plainText?: string | null } & Record<string, unknown>) | null;
   let created = false;
 
   if (!note) {
+    if (!resolvedGroupId) {
+      await assertCanCreateSavedNote(userId);
+    }
     const plainText = buildNotePlainText(topic.name, []);
-    note = await client.note.create({
-      data: { topicId: topic.id, authorId: userId, title: topic.name, plainText, source: "MANUAL" },
-      include: { blocks: { orderBy: { order: "asc" } } },
-    });
+    note = (await noteClient.create({
+      data: {
+        topicId: topic.id,
+        authorId: userId,
+        title: topic.name,
+        plainText,
+        source: "MANUAL",
+      },
+      select,
+    })) as { id: string; plainText?: string | null } & Record<string, unknown>;
     created = true;
   }
 
-  return { note, created };
+  return { note: note as unknown as TopicNoteResult, created };
 }
 
 /**
@@ -135,25 +181,60 @@ export async function getOrCreateTopicNote(
   topic: TopicWithOptionalAncestors,
   userId: string,
   options?: GetOrCreateTopicNoteOptions
-) {
+): Promise<TopicNoteResult> {
   if (options?.tx) {
-    const { note, created } = await runGetOrCreateInClient(options.tx, topic, userId);
-    if (created && note?.id && !options.deferIndexSync) {
-      await syncNoteSearchIndex(note.id, note.plainText ?? buildNotePlainText(topic.name, []), {
+    // Never run extra SQL probes on an externally owned `options.tx`: if capability cache
+    // was warmed before opening `tx`, honor it; otherwise use baseline `NOTE_BASE_SELECT`
+    // (safe in both Phase-11 and Phase-14 schemas and never interferes with `tx.$queryRaw` mocks).
+    const includeExternalRef = getSchemaCapabilityCachedOrDefault("noteExternalRef", false);
+    try {
+      const { note, created } = await runGetOrCreateInClient(
+        options.tx,
+        topic,
         userId,
-      });
+        includeExternalRef
+      );
+      if (created && note?.id && !options.deferIndexSync) {
+        await syncNoteSearchIndex(note.id, note.plainText ?? buildNotePlainText(topic.name, []), {
+          userId,
+        });
+      }
+      return note;
+    } catch (err) {
+      if (isMissingSchemaColumnError(err, "externalRef")) {
+        markSchemaCapability("noteExternalRef", false);
+      }
+      // Never execute follow-up queries on an already-failed caller transaction (`25P02`).
+      throw err;
     }
-    return note;
   }
 
   const dbWithTx = db as unknown as {
     $transaction?: <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
   };
-  const { note, created } =
-    typeof dbWithTx.$transaction === "function"
-      ? await dbWithTx.$transaction((tx) => runGetOrCreateInClient(tx, topic, userId))
-      : await runGetOrCreateInClient(db, topic, userId);
 
+  let includeExternalRef = await hasNoteExternalRefColumn();
+  let outcome: { note: TopicNoteResult; created: boolean };
+
+  const execute = (extRef: boolean) =>
+    typeof dbWithTx.$transaction === "function"
+      ? dbWithTx.$transaction((tx) => runGetOrCreateInClient(tx, topic, userId, extRef))
+      : runGetOrCreateInClient(db, topic, userId, extRef);
+
+  try {
+    outcome = await execute(includeExternalRef);
+  } catch (err) {
+    if (includeExternalRef && isMissingSchemaColumnError(err, "externalRef")) {
+      // Previous transaction aborted cleanly / rolled back. Record capability absence and retry in a BRAND-NEW transaction.
+      markSchemaCapability("noteExternalRef", false);
+      includeExternalRef = false;
+      outcome = await execute(false);
+    } else {
+      throw err;
+    }
+  }
+
+  const { note, created } = outcome;
   if (created && note?.id && !options?.deferIndexSync) {
     await syncNoteSearchIndex(note.id, note.plainText ?? buildNotePlainText(topic.name, []), {
       userId,

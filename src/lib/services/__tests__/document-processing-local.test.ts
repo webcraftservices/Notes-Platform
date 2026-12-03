@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import path from "path";
-import { promises as fs } from "fs";
+import { promises as fs, existsSync } from "fs";
 import {
   LocalDocumentProcessingService,
+  resolvePdfjsDistRoot,
   MAX_PDF_PAGES,
   MAX_PPTX_SLIDES,
   MAX_PPTX_SLIDE_XML_BYTES,
@@ -1106,9 +1107,9 @@ describe("LocalDocumentProcessingService real parser integration tests", () => {
       await expect(
         service.extractText({
           storageKey: "single-page.pdf",
-          mimeType: "image/png",
+          mimeType: "application/x-unknown-binary",
         })
-      ).rejects.toThrow(/DocumentProcessingService cannot extract text from MIME type "image\/png"/);
+      ).rejects.toThrow(/DocumentProcessingService cannot extract text from MIME type "application\/x-unknown-binary"/);
     });
 
     it("throws when storage backend is unknown", async () => {
@@ -1415,6 +1416,20 @@ describe("LocalDocumentProcessingService real parser integration tests", () => {
       await expect(
         localStorage.readFile("single-page.pdf", undefined, controller.signal)
       ).rejects.toThrow("Storage aborted");
+    });
+
+    it("resolves pdfjs-dist runtime directory on disk without virtual (rsc) Webpack paths and extracts eleven-pages.pdf", async () => {
+      const pdfjsRoot = resolvePdfjsDistRoot();
+      expect(pdfjsRoot).not.toContain("(rsc)");
+      expect(existsSync(path.join(pdfjsRoot, "package.json"))).toBe(true);
+      expect(existsSync(path.join(pdfjsRoot, "legacy", "build", "pdf.worker.mjs"))).toBe(true);
+
+      const elevenPages = await service.extractText({
+        storageKey: "eleven-pages.pdf",
+        mimeType: "application/pdf",
+      });
+      expect(elevenPages.pages).toHaveLength(11);
+      expect(elevenPages.text.length).toBeGreaterThan(0);
     });
   });
 });

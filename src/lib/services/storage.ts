@@ -1,4 +1,6 @@
 import path from "path";
+import { LocalStorageService } from "./storage-local";
+import { S3StorageService } from "./storage-s3";
 
 /**
  * StorageService abstraction over a private object store. Never returns
@@ -48,8 +50,6 @@ export function getStorageService(): StorageService {
           "See .env.example and docs/ARCHITECTURE.md."
       );
     }
-    // Lazy import so the AWS SDK is never pulled into the local dev path.
-    const { S3StorageService } = require("./storage-s3") as typeof import("./storage-s3");
     cachedService = new S3StorageService({
       endpoint: process.env.STORAGE_ENDPOINT,
       region,
@@ -61,11 +61,16 @@ export function getStorageService(): StorageService {
     return cachedService;
   }
 
-  const { LocalStorageService } = require("./storage-local") as typeof import("./storage-local");
   const rootDir = process.env.STORAGE_LOCAL_DIR
     ? path.resolve(process.env.STORAGE_LOCAL_DIR)
     : path.resolve(process.cwd(), ".storage");
   cachedService = new LocalStorageService(rootDir);
   cachedProvider = "local";
   return cachedService;
+}
+
+/** Reset cached singleton for hermetic test execution. */
+export function resetStorageServiceForTests(): void {
+  cachedService = null;
+  cachedProvider = null;
 }

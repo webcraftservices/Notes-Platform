@@ -147,6 +147,32 @@ export function isEmbeddedWorkerEnabled(env: NodeJS.ProcessEnv = process.env): b
   return true;
 }
 
+export type WorkerMode = "dedicated" | "embedded" | "disabled";
+
+/**
+ * Resolves explicit worker topology mode from environment flags so health and
+ * diagnostic endpoints distinguish intentionally disabled web-only execution
+ * from failed embedded or separate dedicated workers.
+ */
+export function resolveWorkerMode(
+  env: NodeJS.ProcessEnv = process.env
+): WorkerMode {
+  if (isDedicatedWorkerMode(env)) return "dedicated";
+  if (!isEmbeddedWorkerEnabled(env)) return "disabled";
+  return "embedded";
+}
+
+/**
+ * Allows an operator kill-switch (`WORKER_ENABLED=false` or
+ * `BULLMQ_WORKER_ENABLED=false`) to prevent standalone or embedded worker
+ * consumer startup cleanly even when BullMQ Redis is configured.
+ */
+export function isStandaloneWorkerEnabled(
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return env.WORKER_ENABLED !== "false" && env.BULLMQ_WORKER_ENABLED !== "false";
+}
+
 /**
  * Determines whether the Next.js web runtime should run background maintenance timers
  * (reconciliation, watch-channel renewal, job pruning). Disabled whenever a dedicated

@@ -91,6 +91,11 @@ vi.mock("@/lib/document-extraction", () => ({
   queueDocumentExtractionIfNeeded: storageMocks.queueDocumentExtractionIfNeeded,
   cancelActiveDocumentExtractionForMaterial: vi.fn(),
 }));
+// validateUploadedBytesSignature is not under test here — always pass so upload concurrency tests can reach their target code path
+vi.mock("@/lib/file-signature", () => ({
+  validateUploadedBytesSignature: () => Promise.resolve({ valid: true }),
+  validateDeclaredUploadMetadata: () => ({ valid: true }),
+}));
 
 import { POST as createChapter } from "@/app/api/subjects/[subjectId]/chapters/route";
 import { PATCH as updateSubject } from "@/app/api/subjects/[subjectId]/route";

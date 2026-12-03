@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { hasNoteExternalRefColumn } from "@/lib/schema-compat";
 import {
   getSessionUser,
   getAccessibleNote,
@@ -46,6 +47,7 @@ export async function POST(
 
     const plainText = buildNotePlainText(note.title ?? "", snapshotBlocks);
 
+    const includeExternalRef = await hasNoteExternalRefColumn();
     const fallbackGroupId = note.topic?.chapter?.subject?.groupId ?? null;
     const restored = await db.$transaction(async (tx) => {
       const txAny = tx as unknown as {
@@ -80,10 +82,19 @@ export async function POST(
       }
 
       if (typeof txAny.note?.findUnique === "function") {
-        const fresh = await txAny.note.findUnique({
-          where: { id: note.id },
-          include: { topic: { include: { chapter: { include: { subject: true } } } } },
-        });
+        const fresh = includeExternalRef
+          ? await txAny.note.findUnique({
+              where: { id: note.id },
+              include: { topic: { include: { chapter: { include: { subject: true } } } } },
+            })
+          : await txAny.note.findUnique({
+              where: { id: note.id },
+              select: {
+                id: true,
+                deletedAt: true,
+                topic: { include: { chapter: { include: { subject: true } } } },
+              },
+            });
         if (
           !fresh ||
           fresh.deletedAt != null ||
@@ -118,7 +129,11 @@ export async function POST(
       }
 
       if (typeof tx.note?.update === "function") {
-        await tx.note.update({ where: { id: note.id }, data: { plainText } });
+        await tx.note.update({
+          where: { id: note.id },
+          data: { plainText },
+          ...(includeExternalRef ? {} : { select: { id: true } }),
+        });
       }
       return true;
     });

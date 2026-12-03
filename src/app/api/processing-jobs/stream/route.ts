@@ -23,11 +23,17 @@ import {
 } from "@/lib/access";
 import { FORBIDDEN, NOT_FOUND, UNAUTHORIZED } from "@/lib/api-response";
 import {
+  hasProcessingJobQueueColumns,
+  PROCESSING_JOB_BASE_SELECT,
+} from "@/lib/schema-compat";
+import {
   createStreamEventId,
   ensureJobEventSubscriber,
   subscribeToJobEvents,
   type ProcessingJobStreamEvent,
 } from "@/lib/queue/events";
+
+import { sanitizeErrorMessage } from "@/lib/safe-error";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -58,7 +64,7 @@ function sanitizePublicJobPayload(job: {
     type: job.type,
     status: job.status,
     progress: job.progress ?? 0,
-    error: job.error ?? null,
+    error: job.error ? sanitizeErrorMessage(job.error, "An error occurred while processing.") : null,
     updatedAt: (job.updatedAt ?? job.completedAt ?? job.createdAt ?? new Date()).toISOString(),
   };
 }
@@ -328,7 +334,11 @@ export async function handleProcessingJobsStream(
               const verified = await checkMaterialAccessVerifiedForSync();
               if (!verified || closed) return;
             }
-            const fresh = await db.processingJob.findUnique({ where: { id: jobId } });
+            const hasQueueCols = await hasProcessingJobQueueColumns();
+            const fresh = await db.processingJob.findUnique({
+              where: { id: jobId },
+              ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
+            });
             if (
               !fresh ||
               fresh.userId !== user.id ||
@@ -344,19 +354,23 @@ export async function handleProcessingJobsStream(
           } else if (materialId) {
             const verified = await checkMaterialAccessVerifiedForSync();
             if (!verified || closed) return;
+            const hasQueueCols = await hasProcessingJobQueueColumns();
             const recent = await db.processingJob.findMany({
               where: { materialId },
               orderBy: { createdAt: "desc" },
               take: 5,
+              ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
             });
             for (const j of recent) {
               sendJobEvent(sanitizePublicJobPayload(j));
             }
           } else {
+            const hasQueueCols = await hasProcessingJobQueueColumns();
             const recentUserJobs = await db.processingJob.findMany({
               where: { userId: user.id },
-              orderBy: { updatedAt: "desc" },
+              orderBy: hasQueueCols ? { updatedAt: "desc" } : { createdAt: "desc" },
               take: 10,
+              ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
             });
             for (const j of recentUserJobs) {
               sendJobEvent(sanitizePublicJobPayload(j));

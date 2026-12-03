@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { requireUser, getPrimaryWorkspace } from "@/lib/access";
-import { db } from "@/lib/db";
-import { getPlanLimits } from "@/lib/plans";
+import { getUserPlanLimits } from "@/lib/plans";
 import { Sidebar } from "@/components/shell/sidebar";
 import { MobileNavDrawer } from "@/components/shell/mobile-nav-drawer";
 import { CommandPaletteProvider } from "@/components/shell/command-palette";
@@ -21,9 +20,10 @@ export const metadata: Metadata = {
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const workspace = await getPrimaryWorkspace(user.id);
-  const subscription = await db.subscription.findUnique({ where: { userId: user.id } });
-  const plan = getPlanLimits(subscription?.plan ?? "FREE");
+  const [workspace, plan] = await Promise.all([
+    getPrimaryWorkspace(user.id),
+    getUserPlanLimits(user.id),
+  ]);
 
   const shellProps = {
     userName: user.name ?? null,

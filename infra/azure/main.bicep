@@ -144,12 +144,46 @@ param webMinReplicas int = environmentName == 'production' ? 2 : 1
 param webMaxReplicas int = environmentName == 'production' ? 6 : 2
 
 @description('Minimum replica count for zenote-worker (keep >= 1 for BullMQ & maintenance schedulers).')
-@minValue(1)
+@minValue(0)
 param workerMinReplicas int = environmentName == 'production' ? 2 : 1
 
 @description('Maximum replica count for zenote-worker.')
 @minValue(1)
+@maxValue(16)
 param workerMaxReplicas int = environmentName == 'production' ? 4 : 2
+
+@description('Enable dynamic autoscaling for zenote-worker using KEDA.')
+param enableWorkerAutoscaling bool = true
+
+@description('Queue depth threshold (waiting jobs per worker replica) to trigger scale-out.')
+@minValue(1)
+@maxValue(100)
+param workerScaleQueueLength int = 5
+
+@description('Polling interval in seconds for worker scaling rule evaluation (defaults to 30s to conserve Redis commands).')
+@minValue(10)
+@maxValue(300)
+param workerScalingPollingInterval int = 30
+
+@description('Cooldown period in seconds before scaling in worker replicas.')
+@minValue(10)
+@maxValue(1800)
+param workerScalingCooldownPeriod int = 300
+
+@description('TCP Redis host:port for KEDA Redis queue depth scaler (e.g. prime-bluejay-312074.upstash.io:6379). When empty, fallback CPU scaling is used.')
+param redisHostPort string = ''
+
+@description('Enable TLS for KEDA Redis scaler connection (true for Upstash and Azure Cache for Redis).')
+param redisEnableTls bool = true
+
+@description('Name of the secret in workerApp secrets to use for KEDA Redis password authentication.')
+param redisAuthSecretRef string = 'upstash-redis-rest-token'
+
+@description('Queue name to monitor for waiting jobs.')
+param queueName string = 'zenote-processing-jobs'
+
+@description('BullMQ prefix for the queue.')
+param queuePrefix string = 'bull'
 
 @description('Deployment release version tag / git SHA.')
 param releaseVersion string = 'latest'
@@ -520,6 +554,46 @@ resource migratorJob 'Microsoft.App/jobs@2024-03-01' = if (deployContainerApps) 
   }
 }
 
+var redisQueueScalingRule = (!empty(redisHostPort) && enableWorkerAutoscaling)
+  ? [
+      {
+        name: 'redis-queue-depth'
+        custom: {
+          type: 'redis'
+          metadata: {
+            address: redisHostPort
+            listName: '${queuePrefix}:${queueName}:wait'
+            listLength: string(workerScaleQueueLength)
+            enableTLS: redisEnableTls ? 'true' : 'false'
+          }
+          auth: [
+            {
+              secretRef: redisAuthSecretRef
+              triggerParameter: 'password'
+            }
+          ]
+        }
+      }
+    ]
+  : []
+
+var fallbackCpuScalingRule = (empty(redisHostPort) && enableWorkerAutoscaling)
+  ? [
+      {
+        name: 'worker-cpu-scaling'
+        custom: {
+          type: 'cpu'
+          metadata: {
+            type: 'Utilization'
+            value: '75'
+          }
+        }
+      }
+    ]
+  : []
+
+var workerScalingRules = concat(redisQueueScalingRule, fallbackCpuScalingRule)
+
 // 2. Dedicated Background Worker (`zenote-worker`) — No external ingress
 resource workerApp 'Microsoft.App/containerApps@2024-03-01' = if (deployContainerApps && deployWorkloadApps) {
   name: '${appSuffix}-worker'
@@ -626,6 +700,9 @@ resource workerApp 'Microsoft.App/containerApps@2024-03-01' = if (deployContaine
       scale: {
         minReplicas: workerMinReplicas
         maxReplicas: workerMaxReplicas
+        pollingInterval: enableWorkerAutoscaling ? workerScalingPollingInterval : null
+        cooldownPeriod: enableWorkerAutoscaling ? workerScalingCooldownPeriod : null
+        rules: !empty(workerScalingRules) ? workerScalingRules : null
       }
     }
   }

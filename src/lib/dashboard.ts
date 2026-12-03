@@ -3,6 +3,8 @@ import { MATERIAL_LIST_SELECT } from "@/lib/material-list-select";
 import type { JobStatus, JobType, MaterialType } from "@prisma/client";
 import type { GroupCardData } from "@/components/groups/group-card";
 
+import { sanitizeErrorMessage } from "@/lib/safe-error";
+
 export interface DashboardProcessingJob {
   id: string;
   type: JobType;
@@ -20,18 +22,19 @@ export interface DashboardProcessingJob {
 }
 
 function sanitizeJobError(raw: string): string {
-  const lower = raw.toLowerCase();
+  const safe = sanitizeErrorMessage(raw, "An error occurred while processing.");
+  if (safe === "An error occurred while processing.") {
+    return safe;
+  }
+  const lower = safe.toLowerCase();
   if (
-    lower.includes("prisma") ||
-    lower.includes("select ") ||
     lower.includes("connection") ||
-    lower.includes("pg_") ||
     lower.includes("syntax") ||
     lower.includes("database")
   ) {
     return "An error occurred while processing.";
   }
-  return raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
+  return safe.length > 200 ? `${safe.slice(0, 200)}…` : safe;
 }
 
 export async function getDashboardData(workspaceId: string, userId?: string) {

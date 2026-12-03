@@ -54,6 +54,31 @@ export function getMaterialLabel(type: MaterialType): string {
   return MATERIAL_TYPE_LABELS[type] ?? "File";
 }
 
+export function getMaterialDisplayLabel(
+  type: MaterialType,
+  mimeType?: string | null,
+  filename?: string | null
+): string {
+  const base = ((mimeType ?? "").split(";")[0] ?? "").trim().toLowerCase();
+  const lowerName = (filename ?? "").trim().toLowerCase();
+  if (
+    base === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+    lowerName.endsWith(".xlsx")
+  ) {
+    return "Spreadsheet";
+  }
+  if (base === "text/csv" || base === "application/csv" || lowerName.endsWith(".csv")) {
+    return "CSV Table";
+  }
+  if (base === "text/tab-separated-values" || lowerName.endsWith(".tsv")) {
+    return "TSV Table";
+  }
+  if (base === "text/markdown" || lowerName.endsWith(".md")) {
+    return "Markdown";
+  }
+  return getMaterialLabel(type);
+}
+
 export function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return "—";
   const units = ["B", "KB", "MB", "GB"];

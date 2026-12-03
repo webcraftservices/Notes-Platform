@@ -172,5 +172,39 @@ describe("google-connection token refresh concurrency & watch-channel cleanup", 
     });
     expect(JSON.stringify(status)).not.toContain("secret");
   });
+
+  it("falls back to baseline select and returns idle status when Phase 14 columns are missing (PostgreSQL 42703)", async () => {
+    const error42703 = new Error('column "watchChannelId" does not exist');
+    (error42703 as any).code = "42703";
+
+    db.connectedAccount.findFirst
+      .mockRejectedValueOnce(error42703)
+      .mockResolvedValueOnce({
+        id: "acc-drift-1",
+        userId: "user-drift",
+        externalId: "drift@example.com",
+        connectedAt: new Date("2026-11-12T00:00:00.000Z"),
+        lastSyncedAt: null,
+      });
+
+    const status = await getGoogleConnectionStatus("user-drift");
+    expect(status).toEqual({
+      connected: true,
+      email: "drift@example.com",
+      connectedAt: new Date("2026-11-12T00:00:00.000Z"),
+      lastSyncedAt: null,
+      syncStatus: "IDLE",
+      lastSyncError: null,
+      watchActive: false,
+      watchExpiresAt: null,
+    });
+  });
+
+  it("returns disconnected status safely when database query fails completely", async () => {
+    db.connectedAccount.findFirst.mockRejectedValue(new Error("Database connection refused"));
+
+    const status = await getGoogleConnectionStatus("user-db-down");
+    expect(status).toEqual({ connected: false });
+  });
 });
 

@@ -252,4 +252,30 @@ describe("Phase 2 — Container Architecture, Linux CI & Migration Inventory Con
       }
     });
   });
+
+  describe("CD workflow & Azure Container Apps deployment safety contracts", () => {
+    const cdWorkflow = readRepoFile(".github/workflows/cd-azure-container-apps.yml");
+    const mainBicep = readRepoFile("infra/azure/main.bicep");
+
+    it("enforces OIDC auth, cancel-in-progress false, production branch protection, and worker verification", () => {
+      expect(cdWorkflow).toContain("id-token: write");
+      expect(cdWorkflow).toContain("cancel-in-progress: false");
+      expect(cdWorkflow).toContain("Guard production deployment branch");
+      expect(cdWorkflow).toContain('if [ "${{ github.ref }}" != "refs/heads/main" ]; then');
+      expect(cdWorkflow).toContain("Verify zenote-worker provisioning status");
+      expect(cdWorkflow).toContain("az containerapp show --name \"$WORKER_APP\"");
+    });
+
+    it("enforces migrator job timeout, single-revision mode, and health probes in Bicep", () => {
+      expect(mainBicep).toContain("replicaTimeout: 600");
+      expect(mainBicep).toContain("replicaRetryLimit: 1");
+      expect(mainBicep).toContain("activeRevisionsMode: 'Single'");
+      expect(mainBicep).toContain("path: '/live'");
+      expect(mainBicep).toContain("port: 3001");
+      expect(mainBicep).toContain("path: '/health'");
+      expect(mainBicep).toContain("path: '/api/health/live'");
+      expect(mainBicep).toContain("port: 3000");
+      expect(mainBicep).toContain("path: '/api/health'");
+    });
+  });
 });

@@ -417,20 +417,38 @@ export function extractIndexStatementFromMigrationSql(migrationSql, indexName) {
 }
 
 /**
+ * Filters manifest entries by optional comma-separated migration directory list.
+ */
+function filterManifestItems(items, migrationsFilter) {
+  if (!migrationsFilter) return items;
+  const rawList = Array.isArray(migrationsFilter)
+    ? migrationsFilter
+    : String(migrationsFilter)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+  if (rawList.length === 0) return items;
+  const wanted = new Set(rawList);
+  return items.filter((item) => wanted.has(item.migration));
+}
+
+/**
  * Generates the out-of-band SQL script to pre-build all `pre_migrate` indexes
  * (or all 19 indexes when `includePostColumn: true`) concurrently.
- * Must be executed via `psql` WITHOUT `--single-transaction` (`-1`).
+ * Must be executed via `psql` against a DIRECT (non-pooled) PostgreSQL URL
+ * and WITHOUT `--single-transaction` (`-1`).
  */
 export function buildPreMigrationConcurrentSql(options = {}) {
   const includePostColumn = Boolean(options.includePostColumn);
-  const items = includePostColumn
+  const phaseItems = includePostColumn
     ? CONCURRENT_INDEX_MANIFEST
     : CONCURRENT_INDEX_MANIFEST.filter((item) => item.phase === "pre_migrate");
+  const items = filterManifestItems(phaseItems, options.migrations);
   const lines = [
     "-- ============================================================================",
     "-- Zenote LIM-09 Pre-Migration Concurrent Index Preparation Script",
-    "-- IMPORTANT: Run via psql WITHOUT -1 / --single-transaction.",
-    "-- CREATE INDEX CONCURRENTLY cannot execute inside a transaction block.",
+    "-- IMPORTANT: Run via psql against DIRECT_URL (non-pooled) WITHOUT -1 / --single-transaction.",
+    "-- CREATE INDEX CONCURRENTLY cannot execute inside a transaction block or PgBouncer pooler.",
     "-- ============================================================================",
     "SET statement_timeout = '0';",
     "SET lock_timeout = '5s';",
@@ -448,14 +466,15 @@ export function buildPreMigrationConcurrentSql(options = {}) {
  * Generates the concurrent index creation SQL for the 7 `in_migration_or_post_column`
  * indexes (whose columns/tables are introduced in Phases 12–15).
  */
-export function buildPostColumnConcurrentSql() {
-  const postItems = CONCURRENT_INDEX_MANIFEST.filter(
-    (item) => item.phase === "in_migration_or_post_column"
+export function buildPostColumnConcurrentSql(options = {}) {
+  const postItems = filterManifestItems(
+    CONCURRENT_INDEX_MANIFEST.filter((item) => item.phase === "in_migration_or_post_column"),
+    options.migrations
   );
   const lines = [
     "-- ============================================================================",
     "-- Zenote LIM-09 Post-Column / New-Column Concurrent Index Script (7 Indexes)",
-    "-- Run outside a transaction after the target columns/tables exist.",
+    "-- Run against DIRECT_URL outside a transaction after the target columns/tables exist.",
     "-- ============================================================================",
     "SET statement_timeout = '0';",
     "SET lock_timeout = '5s';",
@@ -467,6 +486,28 @@ export function buildPostColumnConcurrentSql() {
     lines.push("");
   }
   return lines.join("\n");
+}
+
+/**
+ * Generates a schema-wide pg_index validity query covering ALL indexes in `current_schema()`
+ * (including newly created table indexes on `BillingWebhookEvent` and `OrphanStorageCleanup`).
+ */
+export function buildAllSchemaInvalidIndexesCheckSql() {
+  return [
+    "-- Detect any invalid or unready indexes across ALL tables in current_schema() (must return 0 rows):",
+    "SELECT",
+    "  c.relname AS index_name,",
+    "  t.relname AS table_name,",
+    "  i.indisvalid AS is_valid,",
+    "  i.indisready AS is_ready",
+    "FROM pg_index i",
+    "JOIN pg_class c ON c.oid = i.indexrelid",
+    "JOIN pg_class t ON t.oid = i.indrelid",
+    "JOIN pg_namespace n ON n.oid = c.relnamespace",
+    "WHERE n.nspname = current_schema()",
+    "  AND (i.indisvalid = false OR i.indisready = false)",
+    "ORDER BY c.relname;",
+  ].join("\n");
 }
 
 /**
@@ -686,6 +727,18 @@ if (isMain) {
     process.exit(0);
   }
 
+  if (args.has("--check-all-invalid-sql")) {
+    console.log(buildAllSchemaInvalidIndexesCheckSql());
+    process.exit(0);
+  }
+
+  const migrationsFlag = rawArgs.indexOf("--migrations");
+  const migrationsFilter = migrationsFlag >= 0 ? rawArgs[migrationsFlag + 1] : undefined;
+  if (migrationsFlag >= 0 && !migrationsFilter) {
+    console.error("Usage: node scripts/prepare-concurrent-indexes.mjs --migrations <dir1,dir2,...>");
+    process.exit(1);
+  }
+
   const recoverIdxFlag = rawArgs.indexOf("--recover-index");
   if (recoverIdxFlag >= 0) {
     const targetName = rawArgs[recoverIdxFlag + 1];
@@ -709,12 +762,12 @@ if (isMain) {
   }
 
   if (args.has("--post-column-only")) {
-    console.log(buildPostColumnConcurrentSql());
+    console.log(buildPostColumnConcurrentSql({ migrations: migrationsFilter }));
     process.exit(0);
   }
 
   const includePostColumn = args.has("--include-post-column") || args.has("--include-new-tables") || args.has("--all");
-  console.log(buildPreMigrationConcurrentSql({ includePostColumn }));
+  console.log(buildPreMigrationConcurrentSql({ includePostColumn, migrations: migrationsFilter }));
   console.log("");
   console.log(buildInvalidIndexCheckSql());
 }

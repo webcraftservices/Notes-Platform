@@ -9,6 +9,7 @@ import { retrieveRelevantChunks } from "@/lib/retrieval";
 import { buildContextBlock, chunksToSources } from "@/lib/ai-chat";
 import { getAIService } from "@/lib/services/ai";
 import { recordAIUsage } from "@/lib/ai-usage";
+import { estimateAICostUsd, recordProviderCostEvent } from "@/lib/billing/cost-protection";
 import { quizQuestionGenerationItemSchema, type LearningSourceRef } from "@/lib/validation/learning";
 import type { Prisma, QuizType } from "@prisma/client";
 import { z } from "zod";
@@ -253,6 +254,23 @@ export async function generateQuizForTopic(input: GenerateQuizForTopicInput) {
     tokensOutput: result.tokensOutput,
     context: { topicId, quizId: quiz.id },
   });
+
+  await recordProviderCostEvent({
+    userId,
+    resourceType: "AI_QUIZ",
+    operation: "quiz_generation",
+    provider: ai.providerName,
+    model: ai.modelName,
+    tokensInput: result.tokensInput,
+    tokensOutput: result.tokensOutput,
+    success: true,
+    estimatedCostUsd: estimateAICostUsd({
+      provider: ai.providerName,
+      model: ai.modelName,
+      tokensInput: result.tokensInput,
+      tokensOutput: result.tokensOutput,
+    }),
+  }).catch(() => undefined);
 
   return quiz;
 }

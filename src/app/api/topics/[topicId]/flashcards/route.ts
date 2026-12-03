@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { nanoid } from "nanoid";
 import { getSessionUser, getAccessibleTopic, NotAuthorizedError } from "@/lib/access";
 import {
   generateFlashcardsForTopic,
@@ -10,8 +11,20 @@ import { jsonError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-respons
 import { rateLimit } from "@/lib/rate-limit";
 import { aiGenerationFailureResponse } from "@/lib/ai-route-errors";
 import { getOrCreateRequestId } from "@/lib/observability/request-id";
-import { assertWithinAIQuota, AIQuotaExceededError } from "@/lib/ai-quota";
+import * as aiQuota from "@/lib/ai-quota";
+import { AIQuotaExceededError } from "@/lib/ai-quota";
 import { getDueFlashcardsForUser } from "@/lib/srs/due-service";
+import {
+  EntitlementQuotaExceededError,
+  finalizeReservation,
+  releaseReservation,
+  reserveAIQuotaWithLegacyFallback,
+} from "@/lib/billing/entitlements";
+import {
+  assertCostProtectionClear,
+  CostAnomalyThrottleError,
+  EmergencyControlActiveError,
+} from "@/lib/billing/cost-protection";
 
 /**
  * Phase 13 — Returns all flashcard decks for the Topic along with per-deck
@@ -84,13 +97,59 @@ export async function POST(req: Request, { params }: { params: { topicId: string
     const topic = await getAccessibleTopic(params.topicId, user.id);
     if (!topic) return NOT_FOUND();
 
-    await assertWithinAIQuota(user.id);
+    await assertCostProtectionClear({
+      userId: user.id,
+      controlKey: "EMERGENCY_DISABLE_AI",
+      operation: "flashcard_generation",
+    });
 
-    const deck = await generateFlashcardsForTopic({ userId: user.id, topicId: topic.id });
+    const operationId = `flashcard-batch:${topic.id}:${requestId || nanoid(12)}`;
+    const reservation = await reserveAIQuotaWithLegacyFallback(aiQuota, {
+      userId: user.id,
+      resourceType: "FLASHCARD_BATCH",
+      operationId,
+      requestId,
+      ttlMs: 5 * 60 * 1000,
+    });
+
+    let deck;
+    try {
+      deck = await generateFlashcardsForTopic({ userId: user.id, topicId: topic.id });
+    } catch (genErr) {
+      if (reservation) {
+        await releaseReservation({
+          reservationId: reservation.id,
+          reason: genErr instanceof Error ? genErr.message : "Flashcard generation failed",
+        }).catch(() => undefined);
+      }
+      throw genErr;
+    }
+
+    if (reservation) {
+      await finalizeReservation({
+        reservationId: reservation.id,
+        actualQuantity: 1,
+      }).catch(() => undefined);
+    }
 
     return NextResponse.json({ deck }, { status: 201 });
   } catch (err) {
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
+    if (err instanceof EmergencyControlActiveError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    if (err instanceof CostAnomalyThrottleError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    if (err instanceof EntitlementQuotaExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resourceType: err.resourceType,
+        available: err.available,
+        required: err.required,
+        plan: err.canonicalPlan,
+      });
+    }
     if (err instanceof AIQuotaExceededError) {
       return jsonError(
         "You've used all of your AI credits for this billing period. Upgrade your plan or wait for it to reset.",

@@ -214,7 +214,8 @@ jobs:
             src/lib/search/__tests__/search-postgres-integration.test.ts \
             src/lib/srs/__tests__/study-postgres-integration.test.ts \
             src/lib/__tests__/phase15-live-integration.test.ts \
-            src/lib/__tests__/lim09-concurrent-indexes.test.ts
+            src/lib/__tests__/lim09-concurrent-indexes.test.ts \
+            src/lib/billing/__tests__/billing-postgres-integration.test.ts
 
           echo "=== Verify web /api/health dedicated worker telemetry ==="
           curl -sf http://127.0.0.1:3000/api/health | node -e '

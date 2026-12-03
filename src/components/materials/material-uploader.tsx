@@ -91,7 +91,7 @@ export function MaterialUploader({ scope, onUploaded }: { scope: UploadScope; on
           Drop files here, or click to browse
         </p>
         <p className="mt-1 text-xs text-ink-faint dark:text-white/30">
-          PDF, Word, PowerPoint, text, images, audio, and video
+          PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), CSV, text, Markdown, images, audio, and video
         </p>
         <input
           ref={inputRef}

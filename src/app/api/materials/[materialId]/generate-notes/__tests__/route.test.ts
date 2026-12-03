@@ -103,15 +103,15 @@ describe("POST /api/materials/[id]/generate-notes", () => {
 
     it("rejects unsupported material types with 400", async () => {
       access.getAccessibleMaterial.mockResolvedValue({
-        id: "mat-img",
-        type: "IMAGE",
+        id: "mat-link",
+        type: "LINK",
         topicId: "topic-1",
       });
 
-      const res = await call("mat-img");
+      const res = await call("mat-link");
       expect(res.status).toBe(400);
       const data = await res.json();
-      expect(data.error).toContain("AI notes can only be generated from audio, video, PDF, Word documents, PowerPoint presentations, or Google Docs");
+      expect(data.error).toContain("AI notes can only be generated from audio, video, PDF, Word documents, PowerPoint presentations");
       expect(jobs.createJobIfNoneActive).not.toHaveBeenCalled();
     });
 

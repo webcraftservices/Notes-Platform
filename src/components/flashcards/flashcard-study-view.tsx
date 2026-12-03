@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { materialSourceHref, materialSourceAriaLabel } from "@/lib/material-link";
+import { cn } from "@/lib/utils";
 import {
   deriveCardStateFromReview,
   type CardLearningState,
@@ -579,79 +580,106 @@ export function FlashcardStudyView({
         />
       </div>
 
-      {/* Active Flashcard */}
-      <div className="rounded-sm border border-line bg-paper-raised p-6 dark:border-line-dark dark:bg-graphite-800">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <p className="text-xs font-medium uppercase tracking-wide text-ink-faint dark:text-white/40">
-              {revealed ? "Answer" : "Question"}
-            </p>
-            <Badge variant={stateBadge.variant}>{stateBadge.label}</Badge>
-            {cardSchedule.reps > 0 && (
-              <span className="inline-flex items-center gap-1 text-xs text-ink-faint dark:text-white/40">
-                <Clock className="h-3 w-3" />
-                Stability {cardSchedule.stability.toFixed(1)}d · {cardSchedule.reps} rep
-                {cardSchedule.reps === 1 ? "" : "s"}
+      {/* Active Flashcard 3D Flip Container */}
+      <div className="perspective-1000 w-full min-h-[300px]">
+        <div
+          onClick={() => !revealed && setRevealed(true)}
+          className={cn(
+            "relative w-full min-h-[300px] rounded-xl border border-line/80 bg-paper-raised p-7 shadow-panel transition-all duration-500 transform-style-3d dark:border-line-dark/80 dark:bg-graphite-900 select-none",
+            revealed ? "cursor-default" : "cursor-pointer hover:border-accent/40 hover:shadow-xl"
+          )}
+        >
+          {/* Top metadata toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/40 dark:border-line-dark/40 pb-3">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-accent-strong">
+                {revealed ? "Answer" : "Question"}
               </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {card.review && (
-              <Badge variant={card.review.wasCorrect ? "success" : "muted"}>
-                {card.review.wasCorrect ? "Previously known" : "Previously not known"}
-              </Badge>
-            )}
-            <button
-              type="button"
-              onClick={handleSuspendToggle}
-              disabled={submitting}
-              className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs text-ink-muted transition-colors hover:bg-paper hover:text-ink dark:text-white/50 dark:hover:bg-graphite-700 dark:hover:text-white"
-              title={
-                cardSchedule.state === "SUSPENDED"
-                  ? "Unsuspend card"
-                  : "Suspend card from future due queues"
-              }
-            >
-              {cardSchedule.state === "SUSPENDED" ? (
-                <>
-                  <PlayCircle className="h-3.5 w-3.5" />
-                  Unsuspend
-                </>
-              ) : (
-                <>
-                  <PauseCircle className="h-3.5 w-3.5" />
-                  Suspend
-                </>
+              <Badge variant={stateBadge.variant}>{stateBadge.label}</Badge>
+              {cardSchedule.reps > 0 && (
+                <span className="inline-flex items-center gap-1 font-mono text-xs text-ink-faint dark:text-white/40">
+                  <Clock className="h-3 w-3" />
+                  Stability {cardSchedule.stability.toFixed(1)}d · {cardSchedule.reps} rep{cardSchedule.reps === 1 ? "" : "s"}
+                </span>
               )}
-            </button>
-          </div>
-        </div>
+            </div>
 
-        <p className="mt-4 text-base font-medium text-ink dark:text-white">{card.front}</p>
-
-        {revealed && (
-          <p className="mt-4 border-t border-line/60 pt-4 text-sm text-ink-muted dark:border-line-dark/60 dark:text-white/60">
-            {card.back}
-          </p>
-        )}
-
-        {revealed && card.sources && card.sources.length > 0 && (
-          <div className="mt-4 flex flex-wrap gap-1.5 border-t border-line/60 pt-3 dark:border-line-dark/60">
-            {card.sources.map((source, j) => (
-              <Link
-                key={j}
-                href={materialSourceHref(source)}
-                aria-label={materialSourceAriaLabel(source)}
-                className="rounded-sm transition-colors hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong dark:hover:bg-graphite-800"
-              >
-                <Badge variant="muted" className="cursor-pointer">
-                  {source.label}
+            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+              {card.review && (
+                <Badge variant={card.review.wasCorrect ? "success" : "muted"}>
+                  {card.review.wasCorrect ? "Known" : "Not Known"}
                 </Badge>
-              </Link>
-            ))}
+              )}
+              <button
+                type="button"
+                onClick={handleSuspendToggle}
+                disabled={submitting}
+                className="inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs text-ink-muted transition-colors hover:bg-paper hover:text-ink dark:text-white/50 dark:hover:bg-graphite-700 dark:hover:text-white"
+                title={
+                  cardSchedule.state === "SUSPENDED"
+                    ? "Unsuspend card"
+                    : "Suspend card from future due queues"
+                }
+              >
+                {cardSchedule.state === "SUSPENDED" ? (
+                  <>
+                    <PlayCircle className="h-3.5 w-3.5" />
+                    Unsuspend
+                  </>
+                ) : (
+                  <>
+                    <PauseCircle className="h-3.5 w-3.5" />
+                    Suspend
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-        )}
+
+          {/* Front Question Content */}
+          <div className="py-6">
+            <p className="font-display text-lg font-medium text-ink dark:text-white leading-relaxed">
+              {card.front}
+            </p>
+            {!revealed && (
+              <p className="mt-8 text-center text-xs text-ink-faint dark:text-white/30 italic">
+                Click card or press Space to reveal answer
+              </p>
+            )}
+          </div>
+
+          {/* Back Answer Content (revealed) */}
+          {revealed && (
+            <div className="border-t border-line/60 pt-4 dark:border-line-dark/60 animate-in fade-in-50 duration-200">
+              <p className="text-base text-ink-muted dark:text-white/80 leading-relaxed font-sans">
+                {card.back}
+              </p>
+
+              {card.sources && card.sources.length > 0 && (
+                <div
+                  className="mt-4 flex flex-wrap gap-1.5 border-t border-line/40 pt-3 dark:border-line-dark/40"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <span className="text-[11px] font-mono text-ink-faint dark:text-white/40 mr-1 self-center">
+                    Sources:
+                  </span>
+                  {card.sources.map((source, j) => (
+                    <Link
+                      key={j}
+                      href={materialSourceHref(source)}
+                      aria-label={materialSourceAriaLabel(source)}
+                      className="rounded-sm transition-colors hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong dark:hover:bg-graphite-800"
+                    >
+                      <Badge variant="muted" className="cursor-pointer hover:border-accent/40">
+                        {source.label}
+                      </Badge>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Controls: Reveal Answer or 4-Point FSRS Rating Buttons */}

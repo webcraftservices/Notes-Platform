@@ -292,4 +292,21 @@ describe("pgvector Semantic Vector Retrieval", () => {
     expect(mockEmbed).not.toHaveBeenCalled();
     expect(db.$queryRaw).not.toHaveBeenCalled();
   });
+
+  it("VS-14: respects calibrated minSimilarity from query param and SEARCH_VECTOR_MIN_SIMILARITY env", async () => {
+    const { resolveVectorMinSimilarity } = await import("../vector-search");
+
+    // Explicit argument takes precedence
+    expect(resolveVectorMinSimilarity(0.65)).toBe(0.65);
+    expect(resolveVectorMinSimilarity(1.5)).toBe(1.0); // clamped to [0, 1]
+    expect(resolveVectorMinSimilarity(-0.5)).toBe(0.0); // clamped to [0, 1]
+
+    // Falls back to environment variable
+    vi.stubEnv("SEARCH_VECTOR_MIN_SIMILARITY", "0.45");
+    expect(resolveVectorMinSimilarity()).toBe(0.45);
+
+    // Cleans up to default 0.0 when unset
+    vi.unstubAllEnvs();
+    expect(resolveVectorMinSimilarity()).toBe(0.0);
+  });
 });

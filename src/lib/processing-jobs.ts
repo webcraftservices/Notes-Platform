@@ -1,9 +1,15 @@
+import { nanoid } from "nanoid";
 import type { JobStatus, JobType, Prisma, ProcessingJob } from "@prisma/client";
 import { db } from "@/lib/db";
 import { lockGroupForShare, lockGroupMemberForShare, NotAuthorizedError } from "@/lib/access";
 import { sendDatadogMetric } from "@/lib/observability/datadog";
 import { sendAzureMonitorMetric } from "@/lib/observability/azure-monitor";
 import { emitProcessingJobEvent } from "@/lib/queue/events";
+import {
+  getSchemaCapabilityCachedOrDefault,
+  hasProcessingJobQueueColumns,
+  PROCESSING_JOB_BASE_SELECT,
+} from "@/lib/schema-compat";
 
 const knownJobMeta = new Map<
   string,
@@ -128,6 +134,7 @@ type JobInput = {
 export async function createJobIfNoneActive(
   input: JobInput
 ): Promise<{ job: ProcessingJob | null; created: boolean }> {
+  await hasProcessingJobQueueColumns();
   return db.$transaction((tx) => createJobIfNoneActiveWithin(tx, input));
 }
 
@@ -230,22 +237,73 @@ export async function createJobIfNoneActiveWithin(
     }
   }
 
-  await tx.processingJob.updateMany({
-    where: {
-      materialId,
-      type,
-      OR: [
-        { status: "RUNNING", startedAt: { lt: cutoff } },
-        { status: "QUEUED", createdAt: { lt: cutoff } },
-      ],
-    },
-    data: { status: "FAILED", error: INTERRUPTED_JOB_MESSAGE, completedAt: new Date() },
-  });
+  const hasQueueCols = getSchemaCapabilityCachedOrDefault("processingJobQueueColumns", true);
+  const now = new Date();
+  const txRaw = tx as unknown as {
+    $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+    $queryRaw?: <T = unknown>(strings: TemplateStringsArray, ...values: unknown[]) => Promise<T>;
+  };
 
-  const existing = await tx.processingJob.findFirst({
+  if (hasQueueCols || typeof txRaw.$executeRaw !== "function" || typeof txRaw.$queryRaw !== "function") {
+    await tx.processingJob.updateMany({
+      where: {
+        materialId,
+        type,
+        OR: [
+          { status: "RUNNING", startedAt: { lt: cutoff } },
+          { status: "QUEUED", createdAt: { lt: cutoff } },
+        ],
+      },
+      data: { status: "FAILED", error: INTERRUPTED_JOB_MESSAGE, completedAt: now },
+    });
+
+    const existing = await tx.processingJob.findFirst({
+      where: { materialId, type, status: { in: ["QUEUED", "RUNNING"] } },
+      orderBy: { createdAt: "desc" },
+      ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
+    });
+    if (existing) {
+      if (existing.id) {
+        registerJobContext({ id: existing.id, userId, materialId, type });
+      }
+      return { job: existing as ProcessingJob, created: false };
+    }
+
+    const job = await tx.processingJob.create({
+      data: { userId, materialId, type, status: "QUEUED" },
+    });
+    if (job?.id) {
+      notifyJobStatusChange({
+        jobId: job.id,
+        userId,
+        materialId,
+        type,
+        status: "QUEUED",
+        progress: 0,
+      });
+    }
+    return { job, created: true };
+  }
+
+  // Phase-11 schema compatibility path (missing ProcessingJob.attempts/updatedAt)
+  await txRaw.$executeRaw`
+    UPDATE "ProcessingJob"
+    SET "status" = 'FAILED'::"JobStatus",
+        "error" = ${INTERRUPTED_JOB_MESSAGE},
+        "completedAt" = ${now}
+    WHERE "materialId" = ${materialId}
+      AND "type"::text = ${type}
+      AND (
+        ("status"::text = 'RUNNING' AND "startedAt" < ${cutoff})
+        OR ("status"::text = 'QUEUED' AND "createdAt" < ${cutoff})
+      )
+  `;
+
+  const existing = (await tx.processingJob.findFirst({
     where: { materialId, type, status: { in: ["QUEUED", "RUNNING"] } },
     orderBy: { createdAt: "desc" },
-  });
+    select: PROCESSING_JOB_BASE_SELECT,
+  })) as ProcessingJob | null;
   if (existing) {
     if (existing.id) {
       registerJobContext({ id: existing.id, userId, materialId, type });
@@ -253,7 +311,13 @@ export async function createJobIfNoneActiveWithin(
     return { job: existing, created: false };
   }
 
-  const job = await tx.processingJob.create({ data: { userId, materialId, type, status: "QUEUED" } });
+  const newId = nanoid(24);
+  const inserted = await txRaw.$queryRaw<ProcessingJob[]>`
+    INSERT INTO "ProcessingJob" ("id", "userId", "materialId", "type", "status", "progress")
+    VALUES (${newId}, ${userId}, ${materialId}, ${type}::"JobType", 'QUEUED'::"JobStatus", 0)
+    RETURNING "id", "userId", "materialId", "type", "status", "progress", "error", "metadata", "createdAt", "startedAt", "completedAt"
+  `;
+  const job = inserted[0] ?? null;
   if (job?.id) {
     notifyJobStatusChange({
       jobId: job.id,
@@ -264,22 +328,46 @@ export async function createJobIfNoneActiveWithin(
       progress: 0,
     });
   }
-  return { job, created: true };
+  return { job, created: Boolean(job) };
 }
 
 /** QUEUED → RUNNING, exactly once. Requires related Material (when present) to have deletedAt: null. */
 export async function claimJob(jobId: string): Promise<boolean> {
-  const { count } = await db.processingJob.updateMany({
-    where: {
-      id: jobId,
-      status: "QUEUED",
-      OR: [
-        { materialId: null },
-        { material: { deletedAt: null } },
-      ],
-    },
-    data: { status: "RUNNING", startedAt: new Date() },
-  });
+  const hasQueueCols = await hasProcessingJobQueueColumns();
+  const dbRaw = db as unknown as {
+    $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+  };
+
+  let count = 0;
+  if (hasQueueCols || typeof dbRaw.$executeRaw !== "function") {
+    const res = await db.processingJob.updateMany({
+      where: {
+        id: jobId,
+        status: "QUEUED",
+        OR: [
+          { materialId: null },
+          { material: { deletedAt: null } },
+        ],
+      },
+      data: { status: "RUNNING", startedAt: new Date() },
+    });
+    count = res.count;
+  } else {
+    const now = new Date();
+    count = await dbRaw.$executeRaw`
+      UPDATE "ProcessingJob" AS pj
+      SET "status" = 'RUNNING'::"JobStatus",
+          "startedAt" = ${now}
+      WHERE pj."id" = ${jobId}
+        AND pj."status" = 'QUEUED'::"JobStatus"
+        AND (
+          pj."materialId" IS NULL
+          OR EXISTS (
+            SELECT 1 FROM "Material" m WHERE m."id" = pj."materialId" AND m."deletedAt" IS NULL
+          )
+        )
+    `;
+  }
   if (count === 1) {
     notifyJobStatusChange({ jobId, status: "RUNNING", progress: 20 });
   }
@@ -303,10 +391,26 @@ export async function failJob(jobId: string, type: JobType, err: unknown, fallba
   const message = raw.length > 1000 ? `${raw.slice(0, 1000)}…` : raw;
 
   try {
-    await db.processingJob.updateMany({
-      where: { id: jobId, status: { in: ["QUEUED", "RUNNING"] } },
-      data: { status: "FAILED", error: message, completedAt: new Date() },
-    });
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+    const dbRaw = db as unknown as {
+      $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+    };
+    if (hasQueueCols || typeof dbRaw.$executeRaw !== "function") {
+      await db.processingJob.updateMany({
+        where: { id: jobId, status: { in: ["QUEUED", "RUNNING"] } },
+        data: { status: "FAILED", error: message, completedAt: new Date() },
+      });
+    } else {
+      const now = new Date();
+      await dbRaw.$executeRaw`
+        UPDATE "ProcessingJob"
+        SET "status" = 'FAILED'::"JobStatus",
+            "error" = ${message},
+            "completedAt" = ${now}
+        WHERE "id" = ${jobId}
+          AND "status" IN ('QUEUED'::"JobStatus", 'RUNNING'::"JobStatus")
+      `;
+    }
     notifyJobStatusChange({
       jobId,
       type,
@@ -407,6 +511,7 @@ export async function completeJobWithin(
 ): Promise<boolean> {
   const client = tx as {
     $queryRaw?: unknown;
+    $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
     material?: {
       findUnique?: (args: unknown) => Promise<MaterialHierarchyCheckRow | null>;
     };
@@ -415,6 +520,7 @@ export async function completeJobWithin(
       update?: (args: unknown) => Promise<unknown>;
     };
   };
+  const hasQueueCols = getSchemaCapabilityCachedOrDefault("processingJobQueueColumns", true);
 
   if (
     materialId &&
@@ -444,6 +550,34 @@ export async function completeJobWithin(
   }
 
   // If updateMany is available (real Prisma client), perform atomic conditional update
+  if (!hasQueueCols && typeof client.$executeRaw === "function") {
+    const now = new Date();
+    const count = materialId
+      ? await client.$executeRaw`
+          UPDATE "ProcessingJob" AS pj
+          SET "status" = 'SUCCEEDED'::"JobStatus",
+              "progress" = 100,
+              "completedAt" = ${now}
+          WHERE pj."id" = ${jobId}
+            AND pj."status" = 'RUNNING'::"JobStatus"
+            AND EXISTS (
+              SELECT 1 FROM "Material" m WHERE m."id" = pj."materialId" AND m."deletedAt" IS NULL
+            )
+        `
+      : await client.$executeRaw`
+          UPDATE "ProcessingJob"
+          SET "status" = 'SUCCEEDED'::"JobStatus",
+              "progress" = 100,
+              "completedAt" = ${now}
+          WHERE "id" = ${jobId}
+            AND "status" = 'RUNNING'::"JobStatus"
+        `;
+    if (count === 1) {
+      notifyJobStatusChange({ jobId, materialId, status: "SUCCEEDED", progress: 100 });
+    }
+    return count === 1;
+  }
+
   if (typeof client.processingJob?.updateMany === "function") {
     const { count } = await client.processingJob.updateMany({
       where: {

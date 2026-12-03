@@ -23,17 +23,27 @@ import {
   notifyJobStatusChange,
   registerJobContext,
 } from "@/lib/processing-jobs";
+import {
+  hasProcessingJobQueueColumns,
+  PROCESSING_JOB_BASE_SELECT,
+} from "@/lib/schema-compat";
 import { getStorageService } from "@/lib/services/storage";
 import { deleteStorageObjectSafely } from "@/lib/services/storage-cleanup";
 import { LocalStorageService } from "@/lib/services/storage-local";
 import { S3StorageService } from "@/lib/services/storage-s3";
 import { extractMetadata } from "@/lib/metadata-extraction";
 import { getStorageUsage } from "@/lib/storage-usage";
-import { getPlanLimits } from "@/lib/plans";
+import { getPlanLimits, getUserSubscriptionPlan, resolveEffectivePlanTier } from "@/lib/plans";
 import { queueEmbeddingJob } from "@/lib/ingestion";
 import { queueDocumentExtractionIfNeeded } from "@/lib/document-extraction";
 import { dispatchProcessingJob } from "@/lib/queue/dispatcher";
 import { ActivityAction, createActivityLog } from "@/lib/activity";
+import {
+  finalizeReservation,
+  releaseReservation,
+  reserveQuota,
+} from "@/lib/billing/entitlements";
+import { assertCostProtectionClear } from "@/lib/billing/cost-protection";
 
 export class GoogleFileUnsupportedError extends Error { }
 export class GoogleDriveNotEnabledError extends Error {
@@ -46,11 +56,8 @@ export class GoogleDriveNotEnabledError extends Error {
 }
 
 export async function assertGoogleDriveSyncAllowed(userId: string): Promise<void> {
-  const subscription = await db.subscription.findUnique({ where: { userId } });
-  const effectiveTier =
-    !subscription || subscription.status === "CANCELLED"
-      ? "FREE"
-      : (subscription.plan ?? "FREE");
+  const subscription = await getUserSubscriptionPlan(userId);
+  const effectiveTier = resolveEffectivePlanTier(subscription);
   const plan = getPlanLimits(effectiveTier);
   if (!plan.advancedFeatures.googleDriveSync) {
     throw new GoogleDriveNotEnabledError();
@@ -116,6 +123,11 @@ export async function importGoogleFile(
   input: GoogleImportRequest
 ): Promise<GoogleImportResult> {
   await assertGoogleDriveSyncAllowed(userId);
+  await assertCostProtectionClear({
+    userId,
+    controlKey: "EMERGENCY_DISABLE_UPLOADS",
+    operation: "google-drive-import",
+  });
 
   const classification = classifyGoogleFile(input.mimeType);
   if (classification.kind === "unsupported") {
@@ -157,7 +169,30 @@ export async function importGoogleFile(
   // double-click on "Import" (or a client retry after a timeout) could
   // create two Materials for the same Drive file, each with its own
   // import job — and nothing in the schema prevents that.
-  const outcome = await db.$transaction(async (tx) => {
+  const importOpId = `material-upload:google:${userId}:${input.fileId}:${nanoid(8)}`;
+  const dbAny = db as unknown as {
+    $transaction?: unknown;
+    entitlementBucket?: { findMany?: unknown };
+  };
+  const canReserveUpload =
+    !input.force &&
+    typeof dbAny.$transaction === "function" &&
+    typeof dbAny.entitlementBucket?.findMany === "function";
+  let reservedImportQuota = false;
+  if (canReserveUpload) {
+    await reserveQuota({
+      userId,
+      resourceType: "MATERIAL_UPLOAD",
+      quantity: 1,
+      operationId: importOpId,
+      ttlMs: 10 * 60 * 1000,
+    });
+    reservedImportQuota = true;
+  }
+
+  let outcome;
+  try {
+    outcome = await db.$transaction(async (tx) => {
     // Acquire parent Group FOR SHARE (and revalidate active group membership)
     // BEFORE the per-(user, file) advisory lock to enforce top-down lock ordering.
     if (scope.groupId && typeof assertActiveGroupMemberForCreation === "function") {
@@ -241,11 +276,40 @@ export async function importGoogleFile(
       materialId: material.id,
       type: "GOOGLE_SYNC",
     });
-    return { kind: "started" as const, material, job, created };
+    return { kind: "started" as const, material, job, created, wasNew: !existing };
   });
+  } catch (txErr) {
+    if (reservedImportQuota) {
+      await releaseReservation({
+        operationId: importOpId,
+        reason: "Google import transaction failed",
+      }).catch(() => undefined);
+    }
+    throw txErr;
+  }
 
   if (outcome.kind === "duplicate") {
+    if (reservedImportQuota) {
+      await releaseReservation({
+        operationId: importOpId,
+        reason: "Google file was already imported (duplicate)",
+      }).catch(() => undefined);
+    }
     return { material: outcome.material, duplicate: true, changed: outcome.changed };
+  }
+
+  if (reservedImportQuota) {
+    if (outcome.wasNew) {
+      await finalizeReservation({
+        operationId: importOpId,
+        actualQuantity: 1,
+      }).catch(() => undefined);
+    } else {
+      await releaseReservation({
+        operationId: importOpId,
+        reason: "Google import refreshed existing material",
+      }).catch(() => undefined);
+    }
   }
   // An import of this exact file is already running: report it as such
   // rather than starting a second runner over the same material.
@@ -397,7 +461,11 @@ export async function runGoogleImportJob(jobId: string): Promise<void> {
   let stagedStorageOwnerId: string | undefined;
 
   try {
-    job = await db.processingJob.findUnique({ where: { id: jobId } });
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+    job = (await db.processingJob.findUnique({
+      where: { id: jobId },
+      ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
+    })) as ProcessingJob | null;
     if (!job || job.type !== "GOOGLE_SYNC" || !job.materialId) return;
     registerJobContext(job);
     if (!(await claimJob(jobId))) return;
@@ -509,7 +577,7 @@ export async function runGoogleImportJob(jobId: string): Promise<void> {
     // download real bytes and store them to a versioned unique key so any
     // pre-existing storageKey on forced re-import stays completely intact
     // until the DB transaction commits.
-    const subscription = await db.subscription.findUnique({ where: { userId } });
+    const subscription = await getUserSubscriptionPlan(userId);
     const effectiveTier =
       !subscription || subscription.status === "CANCELLED"
         ? "FREE"

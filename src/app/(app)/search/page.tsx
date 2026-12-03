@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { Search as SearchIcon } from "lucide-react";
 import { requireUser } from "@/lib/access";
 import { Topbar } from "@/components/shell/topbar";
@@ -104,9 +105,15 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
       <Topbar>
         <Breadcrumbs trail={[{ label: "Search" }]} />
       </Topbar>
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
         <div className="mx-auto max-w-2xl">
-          <SearchBox initialQuery={q} />
+          <Suspense
+            fallback={
+              <div className="h-10 w-full animate-pulse rounded-md bg-line/60 dark:bg-line-dark/60" />
+            }
+          >
+            <SearchBox initialQuery={q} />
+          </Suspense>
           <SearchFacets activeTypes={activeTypes} activeMode={mode} />
 
           <p className="mb-4 mt-4 text-xs text-ink-faint dark:text-white/30">

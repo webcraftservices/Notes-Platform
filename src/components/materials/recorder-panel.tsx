@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Mic, Pause, Play, Square, X, Loader2 } from "lucide-react";
+import { Mic, Pause, Play, Square, X, Loader2, RotateCcw, Download, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AudioLevelMeter } from "@/components/materials/audio-level-meter";
 import { useMaterialUpload, type UploadScope } from "@/lib/hooks/use-material-upload";
@@ -10,15 +10,39 @@ import { formatDuration } from "@/lib/material-style";
 
 type RecordingState = "idle" | "requesting" | "recording" | "paused" | "uploading" | "error";
 
-/** Picks a MIME type MediaRecorder in this browser can actually produce. */
-function pickMimeType(): string {
-  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
+interface PendingRecordingUpload {
+  blob: Blob;
+  filename: string;
+  mimeType: string;
+  durationSeconds: number;
+  errorMessage: string;
+}
+
+/** Picks a MIME type MediaRecorder in this browser actually supports, or undefined to let the browser choose. */
+function pickMimeType(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+    return undefined;
+  }
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+    "audio/ogg",
+  ];
   for (const candidate of candidates) {
-    if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(candidate)) {
+    if (MediaRecorder.isTypeSupported(candidate)) {
       return candidate;
     }
   }
-  return "audio/webm";
+  return undefined;
+}
+
+function resolveExtensionForMime(mimeType: string): string {
+  const lower = mimeType.toLowerCase();
+  if (lower.includes("mp4") || lower.includes("aac")) return "m4a";
+  if (lower.includes("ogg")) return "ogg";
+  return "webm";
 }
 
 export function RecorderPanel({
@@ -35,6 +59,8 @@ export function RecorderPanel({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [usage, setUsage] = useState<{ remainingSeconds: number; limitSeconds: number } | null>(null);
+  const [pendingUpload, setPendingUpload] = useState<PendingRecordingUpload | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -43,12 +69,17 @@ export function RecorderPanel({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const startTimeRef = useRef<number>(0);
   const accumulatedMsRef = useRef<number>(0);
+  const isPausedRef = useRef<boolean>(false);
   const timerRef = useRef<ReturnType<typeof setInterval>>();
 
   useEffect(() => {
     fetch("/api/recording-usage")
-      .then((r) => r.json())
-      .then((d) => setUsage({ remainingSeconds: d.remainingSeconds, limitSeconds: d.limitSeconds }))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && typeof d.remainingSeconds === "number" && typeof d.limitSeconds === "number") {
+          setUsage({ remainingSeconds: d.remainingSeconds, limitSeconds: d.limitSeconds });
+        }
+      })
       .catch(() => {});
 
     // Device labels are only populated after permission is granted, so
@@ -67,11 +98,14 @@ export function RecorderPanel({
 
   function cleanup() {
     if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = undefined;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     audioContextRef.current?.close().catch(() => {});
     streamRef.current = null;
+    recorderRef.current = null;
     audioContextRef.current = null;
     analyserRef.current = null;
+    isPausedRef.current = false;
   }
 
   async function handleStart() {
@@ -79,6 +113,20 @@ export function RecorderPanel({
       toast.error("You've used all your recording minutes for this month.");
       return;
     }
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      const msg = "Audio recording is not supported in this browser context (requires HTTPS or localhost microphone access).";
+      setStartError(msg);
+      setState("error");
+      toast.error(msg);
+      return;
+    }
+
+    setStartError(null);
+    setPendingUpload(null);
     setState("requesting");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -87,8 +135,10 @@ export function RecorderPanel({
       streamRef.current = stream;
 
       // Refresh device list now that labels are available post-permission.
-      const list = await navigator.mediaDevices.enumerateDevices();
-      setDevices(list.filter((d) => d.kind === "audioinput"));
+      const list = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      if (list.length > 0) {
+        setDevices(list.filter((d) => d.kind === "audioinput"));
+      }
 
       const audioContext = new AudioContext();
       const source = audioContext.createMediaStreamSource(stream);
@@ -98,42 +148,58 @@ export function RecorderPanel({
       audioContextRef.current = audioContext;
       analyserRef.current = analyser;
 
-      const mimeType = pickMimeType();
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const selectedMime = pickMimeType();
+      const recorder = selectedMime
+        ? new MediaRecorder(stream, { mimeType: selectedMime })
+        : new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
+        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
       };
       recorder.start(1000);
       recorderRef.current = recorder;
 
       accumulatedMsRef.current = 0;
       startTimeRef.current = Date.now();
+      isPausedRef.current = false;
+      setElapsedMs(0);
       timerRef.current = setInterval(() => {
         setElapsedMs(accumulatedMsRef.current + (Date.now() - startTimeRef.current));
       }, 200);
 
       setState("recording");
     } catch (err) {
-      setState("error");
-      toast.error(
+      cleanup();
+      const message =
         err instanceof Error && err.name === "NotAllowedError"
           ? "Microphone access was denied. Allow it in your browser settings to record."
-          : "Couldn't access the microphone."
-      );
+          : err instanceof Error && err.name === "NotFoundError"
+            ? "No microphone was found on this device."
+            : "Couldn't access the microphone.";
+      setStartError(message);
+      setState("error");
+      toast.error(message);
     }
   }
 
   function handlePause() {
-    recorderRef.current?.pause();
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state !== "recording") return;
+    recorder.pause();
     if (timerRef.current) clearInterval(timerRef.current);
-    accumulatedMsRef.current += Date.now() - startTimeRef.current;
+    timerRef.current = undefined;
+    accumulatedMsRef.current += Math.max(0, Date.now() - startTimeRef.current);
+    isPausedRef.current = true;
+    setElapsedMs(accumulatedMsRef.current);
     setState("paused");
   }
 
   function handleResume() {
-    recorderRef.current?.resume();
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state !== "paused") return;
+    recorder.resume();
     startTimeRef.current = Date.now();
+    isPausedRef.current = false;
     timerRef.current = setInterval(() => {
       setElapsedMs(accumulatedMsRef.current + (Date.now() - startTimeRef.current));
     }, 200);
@@ -141,29 +207,67 @@ export function RecorderPanel({
   }
 
   function handleCancel() {
-    recorderRef.current?.stop();
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.onstop = null;
+        recorder.stop();
+      } catch {
+        // Ignore stop errors during explicit cancel
+      }
+    }
     cleanup();
     chunksRef.current = [];
     setElapsedMs(0);
+    setPendingUpload(null);
+    setStartError(null);
     setState("idle");
+  }
+
+  async function uploadRecording(payload: {
+    blob: Blob;
+    filename: string;
+    mimeType: string;
+    durationSeconds: number;
+  }) {
+    setUploadProgress(0);
+    setState("uploading");
+    try {
+      const { materialId } = await upload(
+        payload.blob,
+        payload.filename,
+        payload.mimeType,
+        scope,
+        (event) => setUploadProgress(event.progress),
+        { durationSeconds: payload.durationSeconds }
+      );
+      setPendingUpload(null);
+      onRecorded(materialId);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Couldn't save the recording.";
+      setPendingUpload({
+        ...payload,
+        errorMessage: message,
+      });
+      setState("error");
+      toast.error(message);
+    }
   }
 
   async function handleStop() {
     const recorder = recorderRef.current;
-    if (!recorder) return;
+    if (!recorder || recorder.state === "inactive") return;
 
-    const mimeType = recorder.mimeType || "audio/webm";
+    const mimeType = recorder.mimeType || pickMimeType() || "audio/webm";
     const stopped = new Promise<Blob>((resolve) => {
       recorder.onstop = () => resolve(new Blob(chunksRef.current, { type: mimeType }));
     });
+    const recordedMs = isPausedRef.current
+      ? accumulatedMsRef.current
+      : accumulatedMsRef.current + Math.max(0, Date.now() - startTimeRef.current);
+
     recorder.stop();
     const blob = await stopped;
-
-    // Compute recorded duration in ms from the timing refs (do this before cleanup())
-    const recordedMs = Math.max(
-      0,
-      Math.round((accumulatedMsRef.current ?? 0) + (Date.now() - (startTimeRef.current ?? 0)))
-    );
 
     cleanup();
 
@@ -174,49 +278,48 @@ export function RecorderPanel({
       return;
     }
 
-    setState("uploading");
+    // Attempt to finalize WebM duration metadata for browser/Audio playback.
+    let uploadBlob: Blob = blob;
     try {
-      // Attempt to finalize WebM duration metadata for browser/Audio playback.
-      // This uses the webm-duration-fix library which patches the EBML Segment
-      // Info duration field so HTMLAudioElement.duration becomes finite.
-      let uploadBlob: Blob = blob;
-      try {
-        // @ts-ignore - defensive runtime checks below; ignore strict null warnings here
-        const baseType = String(mimeType).split(";")[0].trim().toLowerCase();
-        if (baseType === "audio/webm" && typeof window !== "undefined") {
-          // Dynamic import so SSR/build paths don't break
-          // webm-duration-fix exports a default async function: (blob) => Promise<Blob>
-          const fixerModule = await import("webm-duration-fix");
-          // cast to any to satisfy TS about dynamic import shapes
-          const fixer = (fixerModule as any).default ?? (fixerModule as any);
-          if (typeof fixer === "function") {
-            try {
-              const possiblyFixed = await (fixer as any)(blob);
-              if (possiblyFixed instanceof Blob) uploadBlob = possiblyFixed;
-            } catch (fixErr) {
-              // Don't block upload on failure to rewrite metadata
-              // (requirement 14: handle gracefully)
-              // eslint-disable-next-line no-console
-              console.warn("webm duration fix failed:", fixErr);
-            }
+      const baseType = String(mimeType).split(";")[0]?.trim().toLowerCase();
+      if (baseType === "audio/webm" && typeof window !== "undefined") {
+        const fixerModule = await import("webm-duration-fix");
+        const fixer = (fixerModule as { default?: unknown }).default ?? fixerModule;
+        if (typeof fixer === "function") {
+          try {
+            const possiblyFixed = await (fixer as (input: Blob) => Promise<Blob>)(blob);
+            if (possiblyFixed instanceof Blob) uploadBlob = possiblyFixed;
+          } catch {
+            // Don't block upload on failure to rewrite WebM header duration
           }
         }
-      } catch (e) {
-        // Ignore any import/patch errors and proceed with original blob.
-        // eslint-disable-next-line no-console
-        console.warn("Could not apply WebM duration fix:", e);
       }
-
-      const extension = mimeType.includes("mp4") ? "m4a" : "webm";
-      const filename = `Recording ${new Date().toLocaleString()}.${extension}`;
-      const { materialId } = await upload(uploadBlob, filename, mimeType, scope, (event) =>
-        setUploadProgress(event.progress)
-      );
-      onRecorded(materialId);
-    } catch (err) {
-      setState("error");
-      toast.error(err instanceof Error ? err.message : "Couldn't save the recording.");
+    } catch {
+      // Proceed with original blob if patcher fails
     }
+
+    const extension = resolveExtensionForMime(mimeType);
+    const filename = `Recording ${new Date().toLocaleString()}.${extension}`;
+    const durationSeconds = Math.max(1, Math.round(recordedMs / 1000));
+
+    await uploadRecording({
+      blob: uploadBlob,
+      filename,
+      mimeType,
+      durationSeconds,
+    });
+  }
+
+  function handleDownloadBackup() {
+    if (!pendingUpload) return;
+    const url = URL.createObjectURL(pendingUpload.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = pendingUpload.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5_000);
   }
 
   if (state === "uploading") {
@@ -230,11 +333,45 @@ export function RecorderPanel({
 
   return (
     <div className="flex flex-col items-center py-6">
-      {(state === "idle" || state === "error") && (
+      {pendingUpload && state === "error" && (
+        <div className="w-full max-w-md rounded-md border border-signal-danger/30 bg-signal-danger/5 p-4 text-center">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-signal-danger/10 text-signal-danger">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <p className="mt-2 text-sm font-medium text-ink dark:text-white">
+            Your recording was captured ({formatDuration(pendingUpload.durationSeconds)}), but uploading failed
+          </p>
+          <p className="mt-1 text-xs text-signal-danger">{pendingUpload.errorMessage}</p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <Button onClick={() => void uploadRecording(pendingUpload)}>
+              <RotateCcw className="h-4 w-4" />
+              Retry Upload
+            </Button>
+            <Button variant="secondary" onClick={handleDownloadBackup}>
+              <Download className="h-4 w-4" />
+              Download Audio
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setPendingUpload(null);
+                setState("idle");
+              }}
+            >
+              Discard
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {(state === "idle" || (state === "error" && !pendingUpload)) && (
         <>
           <div className="flex h-16 w-16 items-center justify-center rounded-full bg-accent-soft">
             <Mic className="h-6 w-6 text-accent-strong" strokeWidth={1.75} />
           </div>
+          {startError && (
+            <p className="mt-3 max-w-md text-center text-xs text-signal-danger">{startError}</p>
+          )}
           {devices.length > 0 && (
             <select
               value={deviceId}

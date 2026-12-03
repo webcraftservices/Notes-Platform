@@ -174,8 +174,8 @@ async function main(): Promise<WorkerRuntime> {
   // Import runtime/DB/BullMQ modules ONLY after Azure Key Vault hydration completes.
   const [
     { db },
-    { validateRuntimeConfiguration },
-    { redactRedisConfig, resolveBullMqRedisConfig },
+    { validateProviderConfiguration, validateRuntimeConfiguration },
+    { isStandaloneWorkerEnabled, redactRedisConfig, resolveBullMqRedisConfig },
     workerMod,
   ] = await Promise.all([
     import("@/lib/db"),
@@ -217,6 +217,20 @@ async function main(): Promise<WorkerRuntime> {
     });
   }
 
+  const providerValidation = validateProviderConfiguration();
+  if (!providerValidation.ok) {
+    logRuntimeEvent("error", {
+      service: "zenote-worker",
+      event: "worker_provider_validation_failed",
+      workerId,
+      errorCount: providerValidation.errors.length,
+      errors: providerValidation.errors,
+    });
+    throw new Error(
+      `Refusing to start zenote-worker with invalid provider configuration (${providerValidation.errors.length} error(s)).`
+    );
+  }
+
   const redactedRedis = redactRedisConfig(resolveBullMqRedisConfig());
 
   logRuntimeEvent("info", {
@@ -240,11 +254,21 @@ async function main(): Promise<WorkerRuntime> {
     });
   }
 
-  const worker = await workerMod.startProcessingWorker({
-    enableScheduledMaintenance: true,
-  });
+  const workerEnabled = isStandaloneWorkerEnabled();
+  const worker = workerEnabled
+    ? await workerMod.startProcessingWorker({
+        enableScheduledMaintenance: true,
+      })
+    : null;
 
-  if (worker) {
+  if (!workerEnabled) {
+    logRuntimeEvent("warn", {
+      service: "zenote-worker",
+      event: "worker_disabled_by_config",
+      workerId,
+      mode: "disabled",
+    });
+  } else if (worker) {
     logRuntimeEvent("info", {
       service: "zenote-worker",
       event: "worker_ready",
@@ -276,7 +300,7 @@ async function main(): Promise<WorkerRuntime> {
       1_000,
       Number(process.env.WORKER_SHUTDOWN_TIMEOUT_MS || DEFAULT_SHUTDOWN_TIMEOUT_MS)
     );
-    const watchdog = setTimeout(() => {
+    const watchdog = setTimeout(async () => {
       logRuntimeEvent("error", {
         service: "zenote-worker",
         event: "shutdown_timeout_forced_exit",
@@ -284,6 +308,9 @@ async function main(): Promise<WorkerRuntime> {
         signal,
         timeoutMs,
       });
+      try {
+        await workerMod.releaseIncompleteActiveJobsOnShutdown();
+      } catch {}
       process.exit(1);
     }, timeoutMs);
     watchdog.unref?.();
@@ -299,6 +326,15 @@ async function main(): Promise<WorkerRuntime> {
 
     try {
       await workerMod.stopProcessingWorker();
+      if (workerMod.getActiveJobIds().length > 0) {
+        logRuntimeEvent("warn", {
+          service: "zenote-worker",
+          event: "shutdown_uncompleted_jobs_detected_after_stop",
+          workerId,
+          activeJobIds: workerMod.getActiveJobIds(),
+        });
+        await workerMod.releaseIncompleteActiveJobsOnShutdown().catch(() => 0);
+      }
     } catch (err) {
       effectiveExitCode = 1;
       logRuntimeEvent(
@@ -311,6 +347,9 @@ async function main(): Promise<WorkerRuntime> {
         },
         err
       );
+      try {
+        await workerMod.releaseIncompleteActiveJobsOnShutdown();
+      } catch {}
     }
 
     if (healthServer) {

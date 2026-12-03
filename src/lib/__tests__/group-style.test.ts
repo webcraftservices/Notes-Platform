@@ -51,4 +51,16 @@ describe("formatRoleLabel", () => {
     expect(formatRoleLabel("MEMBER")).toBe("Member");
     expect(formatRoleLabel("VIEWER")).toBe("Viewer");
   });
+
+  it("handles null, undefined, and empty string safely without crashing", () => {
+    expect(formatRoleLabel(null)).toBe("Member");
+    expect(formatRoleLabel(undefined)).toBe("Member");
+    expect(formatRoleLabel("")).toBe("Member");
+    expect(formatRoleLabel("   ")).toBe("Member");
+  });
+
+  it("formats mixed-case role strings properly", () => {
+    expect(formatRoleLabel("owner")).toBe("Owner");
+    expect(formatRoleLabel("admin")).toBe("Admin");
+  });
 });

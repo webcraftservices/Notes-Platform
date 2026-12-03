@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getSessionUser, getPrimaryWorkspace } from "@/lib/access";
+import { getSessionUser, getPrimaryWorkspace, NotAuthorizedError } from "@/lib/access";
 import { onboardingSchema } from "@/lib/validation/profile";
-import { zodError, UNAUTHORIZED } from "@/lib/api-response";
+import { zodError, jsonError, UNAUTHORIZED, FORBIDDEN } from "@/lib/api-response";
+import {
+  assertCanCreateSubject,
+  StructuralLimitExceededError,
+} from "@/lib/billing/structural-limits";
 
 export async function POST(req: Request) {
   const user = await getSessionUser();
@@ -13,7 +17,24 @@ export async function POST(req: Request) {
   if (!parsed.success) return zodError(parsed.error);
 
   const { usageIntent, firstSubjectName } = parsed.data;
-  const workspace = await getPrimaryWorkspace(user.id);
+  let workspace;
+  try {
+    workspace = await getPrimaryWorkspace(user.id);
+    if (firstSubjectName) {
+      await assertCanCreateSubject(user.id);
+    }
+  } catch (err) {
+    if (err instanceof NotAuthorizedError) return FORBIDDEN();
+    if (err instanceof StructuralLimitExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resource: err.resource,
+        currentCount: err.currentCount,
+        limit: err.limit,
+      });
+    }
+    throw err;
+  }
 
   // Workspace "mode" (STUDY vs MEETING) follows the intent the user picked
   // — this is what later phases use to choose the AI note template (spec §16).

@@ -8,6 +8,7 @@
 import crypto from "crypto";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { hasNoteExternalRefColumn, NOTE_BASE_SELECT } from "@/lib/schema-compat";
 import { lockGroupForShare } from "@/lib/access";
 import { chunkText, type TextChunk, type ChunkOptions } from "@/lib/chunking";
 import { getEmbeddingService, EMBEDDING_DIMENSIONS } from "@/lib/services/embedding";
@@ -509,10 +510,19 @@ export async function backfillNotesSearchIndex(
   }
 
   // 2. Backfill active notes
-  const activeNotes = await db.note.findMany({
-    where: { ...idFilter, deletedAt: null },
-    include: { blocks: { orderBy: { order: "asc" } } },
-  });
+  const includeExternalRef = await hasNoteExternalRefColumn();
+  const activeNotes = includeExternalRef
+    ? await db.note.findMany({
+        where: { ...idFilter, deletedAt: null },
+        include: { blocks: { orderBy: { order: "asc" } } },
+      })
+    : await db.note.findMany({
+        where: { ...idFilter, deletedAt: null },
+        select: {
+          ...NOTE_BASE_SELECT,
+          blocks: { orderBy: { order: "asc" } },
+        },
+      });
 
   let updatedPlainTextCount = 0;
   let embeddedNotesCount = 0;
@@ -528,6 +538,7 @@ export async function backfillNotesSearchIndex(
       await db.note.update({
         where: { id: note.id },
         data: { plainText: computedPlainText },
+        ...(includeExternalRef ? {} : { select: { id: true } }),
       });
       updatedPlainTextCount++;
     }

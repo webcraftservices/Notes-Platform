@@ -76,8 +76,35 @@ describe("shouldQueueDocumentExtraction", () => {
     ).toBe(true);
   });
 
+  it("queues extraction for fresh IMAGE and TEXT (plain/Markdown/CSV) materials with stored bytes", () => {
+    expect(
+      shouldQueueDocumentExtraction({
+        type: "IMAGE",
+        mimeType: "image/png",
+        extractedText: null,
+        storageKey: "materials/u/m.png",
+      })
+    ).toBe(true);
+    expect(
+      shouldQueueDocumentExtraction({
+        type: "TEXT",
+        mimeType: "text/markdown",
+        extractedText: null,
+        storageKey: "materials/u/m.md",
+      })
+    ).toBe(true);
+    expect(
+      shouldQueueDocumentExtraction({
+        type: "OTHER",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        extractedText: null,
+        storageKey: "materials/u/m.xlsx",
+      })
+    ).toBe(true);
+  });
+
   it("does not queue extraction for material types this pipeline doesn't handle", () => {
-    for (const type of ["AUDIO", "VIDEO", "IMAGE", "TEXT", "GOOGLE_DOC", "GOOGLE_DRIVE_FILE", "LINK"] as const) {
+    for (const type of ["AUDIO", "VIDEO", "GOOGLE_DOC", "GOOGLE_DRIVE_FILE", "LINK", "OTHER"] as const) {
       expect(
         shouldQueueDocumentExtraction({ type, extractedText: null, storageKey: "materials/u/m.bin" })
       ).toBe(false);
@@ -1749,6 +1776,76 @@ describe("runDocumentExtractionJob — Boundaries, Scheduler & Lifecycle", () =>
       it("classifies standard errors as 'failure'", () => {
         expect(classifyExtractionError(new Error("Disk read error"))).toBe("failure");
         expect(classifyExtractionError("some unknown string")).toBe("failure");
+      });
+    });
+
+    describe("Authoritative PDF pageCount metadata persistence (Phase A2)", () => {
+      beforeEach(() => {
+        tx.material.update.mockClear();
+      });
+
+      it("persists PDF pageCount into Material.metadata while preserving unrelated metadata fields", async () => {
+        db.material.findUnique.mockResolvedValue({
+          ...baseMaterial,
+          type: "PDF",
+          metadata: { customTag: "physics-notes", uploadedVia: "relay" },
+        });
+        docProc.extractText.mockResolvedValueOnce({
+          text: "Page 1 text\n\nPage 2 text\n\nPage 3 text",
+          pages: [
+            { pageNumber: 1, text: "Page 1 text" },
+            { pageNumber: 2, text: "Page 2 text" },
+            { pageNumber: 3, text: "Page 3 text" },
+          ],
+        });
+
+        await runDocumentExtractionJob("job-extract-1");
+
+        expect(tx.material.update).toHaveBeenCalledWith({
+          where: { id: "mat-1", deletedAt: null },
+          data: {
+            extractedText: "Page 1 text\n\nPage 2 text\n\nPage 3 text",
+            extractedPages: [
+              { pageNumber: 1, text: "Page 1 text" },
+              { pageNumber: 2, text: "Page 2 text" },
+              { pageNumber: 3, text: "Page 3 text" },
+            ],
+            metadata: {
+              customTag: "physics-notes",
+              uploadedVia: "relay",
+              pageCount: 3,
+            },
+          },
+        });
+      });
+
+      it("does not fabricate pageCount for DOCX or touch Material.metadata when extraction fails or loses claim race", async () => {
+        // 1. DOCX without pages preserves existing metadata field absence
+        db.material.findUnique.mockResolvedValue({
+          ...baseMaterial,
+          type: "DOCX",
+          metadata: { originalTool: "word" },
+        });
+        docProc.extractText.mockResolvedValueOnce({ text: "Docx body text" });
+        await runDocumentExtractionJob("job-extract-1");
+        const docxCall = tx.material.update.mock.calls[0]?.[0];
+        expect(docxCall?.data).not.toHaveProperty("metadata");
+
+        // 2. Duplicate/lost claim does not update Material.metadata
+        tx.material.update.mockClear();
+        db.processingJob.updateMany.mockResolvedValueOnce({ count: 0 });
+        db.material.findUnique.mockResolvedValue({
+          ...baseMaterial,
+          type: "PDF",
+          metadata: { keep: true },
+        });
+        await runDocumentExtractionJob("job-extract-1");
+        expect(tx.material.update).not.toHaveBeenCalled();
+
+        // 3. Extraction failure leaves Material untouched
+        docProc.extractText.mockRejectedValueOnce(new Error("Corrupted PDF"));
+        await runDocumentExtractionJob("job-extract-1");
+        expect(tx.material.update).not.toHaveBeenCalled();
       });
     });
   });

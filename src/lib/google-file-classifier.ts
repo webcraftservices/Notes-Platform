@@ -40,6 +40,16 @@ const GOOGLE_NATIVE_UNSUPPORTED: Record<string, string> = {
 export function classifyGoogleFile(mimeType: string): GoogleFileClassification {
   if (mimeType === GOOGLE_DOC_MIME) return { kind: "google_doc" };
   if (mimeType === GOOGLE_SLIDES_MIME) return { kind: "google_slides" };
+  if (
+    mimeType === "application/msword" ||
+    mimeType === "application/vnd.ms-powerpoint" ||
+    mimeType === "application/vnd.ms-excel"
+  ) {
+    return {
+      kind: "unsupported",
+      reason: "Legacy binary Office formats (.doc, .ppt, .xls) aren't supported — export or convert to .docx/.pptx/.xlsx first.",
+    };
+  }
   if (mimeType in GOOGLE_NATIVE_UNSUPPORTED) {
     return { kind: "unsupported", reason: GOOGLE_NATIVE_UNSUPPORTED[mimeType]! };
   }

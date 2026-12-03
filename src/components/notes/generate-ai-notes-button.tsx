@@ -114,6 +114,25 @@ export function setupNoteGenerationPolling({
     }
   };
 
+  const startPollingFallback = () => {
+    if (intervalId !== undefined || completed) return;
+    intervalId = setInterval(async () => {
+      if (isFetching || completed) return;
+      isFetching = true;
+      try {
+        const res = await fetch(`/api/processing-jobs/${jobId}`);
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        const updated: JobData | undefined = data?.job;
+        if (!updated) return;
+
+        applyJobState(updated);
+      } finally {
+        isFetching = false;
+      }
+    }, intervalMs);
+  };
+
   if (typeof EventSource === "function") {
     try {
       eventSource = new EventSource(
@@ -130,7 +149,7 @@ export function setupNoteGenerationPolling({
             });
           }
         } catch {
-          // Ignore malformed event payloads; polling fallback remains active
+          // Ignore malformed event payloads; keep listening
         }
       });
       eventSource.onerror = () => {
@@ -142,27 +161,17 @@ export function setupNoteGenerationPolling({
           }
           eventSource = null;
         }
+        // Activate polling strictly as a fallback when SSE reports an error
+        startPollingFallback();
       };
     } catch {
       eventSource = null;
+      startPollingFallback();
     }
+  } else {
+    // EventSource not supported in environment; use polling fallback
+    startPollingFallback();
   }
-
-  intervalId = setInterval(async () => {
-    if (isFetching || completed) return;
-    isFetching = true;
-    try {
-      const res = await fetch(`/api/processing-jobs/${jobId}`);
-      if (!res.ok) return;
-      const data = await res.json().catch(() => null);
-      const updated: JobData | undefined = data?.job;
-      if (!updated) return;
-
-      applyJobState(updated);
-    } finally {
-      isFetching = false;
-    }
-  }, intervalMs);
 
   return () => {
     stopAll();

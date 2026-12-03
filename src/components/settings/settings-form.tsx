@@ -87,12 +87,13 @@ export function SettingsForm({
           {THEME_OPTIONS.map((opt) => (
             <button
               key={opt.value}
+              type="button"
               onClick={() => handleThemeChange(opt.value)}
               className={cn(
-                "flex flex-1 flex-col items-center gap-1.5 rounded-sm border py-3 text-xs font-medium transition-colors",
+                "flex flex-1 flex-col items-center gap-2 rounded-lg border py-3 text-xs font-medium transition-all duration-150",
                 selectedTheme === opt.value
-                  ? "border-accent bg-accent-soft text-accent-strong"
-                  : "border-line text-ink-muted hover:border-ink-faint dark:border-line-dark dark:text-white/50"
+                  ? "border-accent bg-accent-soft/40 text-accent-strong shadow-subtle dark:bg-accent-soft/10 ring-1 ring-accent font-semibold"
+                  : "border-line bg-paper text-ink-muted hover:border-ink/20 hover:text-ink dark:border-line-dark dark:bg-graphite-800 dark:text-white/60 dark:hover:border-white/20 dark:hover:text-white"
               )}
             >
               <opt.icon className="h-4 w-4" />

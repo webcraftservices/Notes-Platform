@@ -101,7 +101,14 @@ export const authOptions: NextAuthOptions = {
     // happens explicitly in /api/auth/register instead. Both paths call the
     // same provisionNewUser() so the two never drift apart.
     async createUser({ user }) {
-      await provisionNewUser(user.id);
+      try {
+        await provisionNewUser(user.id);
+      } catch (err) {
+        console.error(
+          `[auth:createUser] Failed to provision new OAuth user "${user.id}":`,
+          err
+        );
+      }
     },
   },
   secret: process.env.NEXTAUTH_SECRET,

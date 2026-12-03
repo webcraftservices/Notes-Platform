@@ -1,20 +1,32 @@
 import OpenAI, { APIConnectionError, APIError } from "openai";
 import type { EmbeddingCreateParams, CreateEmbeddingResponse } from "openai/resources/embeddings";
-import type { EmbeddingResult, EmbeddingService } from "./interfaces";
-import { ServiceNotConfiguredError, AIProviderUnavailableError } from "./interfaces";
-import { EMBEDDING_DIMENSIONS } from "./embedding";
+import {
+  EMBEDDING_DIMENSIONS,
+  ServiceNotConfiguredError,
+  AIProviderUnavailableError,
+  type EmbeddingResult,
+  type EmbeddingService,
+} from "./interfaces";
+import { isPlaceholderCredential } from "@/lib/config/credential-hygiene";
+import { redactSensitiveText } from "@/lib/queue/logger";
 
 /**
  * The one OpenAI client surface this file actually touches, expressed as
  * our own minimal interface rather than `Pick<OpenAI, "embeddings">` — the
  * real `Embeddings` resource class has a private `_client` field, which
  * makes it (and therefore `Pick<OpenAI, "embeddings">`) impossible to
- * satisfy with a plain mock object in tests. A real `OpenAI` client still
- * satisfies this interface structurally, so createOpenAIEmbeddingService()
- * below needs no cast.
+ * satisfy with a plain mock object in tests. A real `OpenAI` (or `AzureOpenAI`)
+ * client still satisfies this interface structurally, so factories below need no cast.
  */
-interface EmbeddingsClient {
+export interface EmbeddingsClient {
   embeddings: { create(body: EmbeddingCreateParams): Promise<CreateEmbeddingResponse> };
+}
+
+export interface OpenAIEmbeddingServiceOptions {
+  providerName?: string;
+  modelName?: string;
+  requestModel?: string;
+  sendDimensions?: boolean;
 }
 
 /**
@@ -26,7 +38,7 @@ interface EmbeddingsClient {
  * MaterialChunk.embedding's fixed vector(1536) column without this file
  * (and its assertion in `embed()`) failing loudly first.
  */
-const OPENAI_EMBEDDING_MODEL = "text-embedding-3-small";
+export const OPENAI_EMBEDDING_MODEL = "text-embedding-3-small";
 
 /**
  * Phase 9.4 — explicit request bounds. The OpenAI SDK's defaults are a
@@ -36,8 +48,8 @@ const OPENAI_EMBEDDING_MODEL = "text-embedding-3-small";
  * 30s per attempt, one retry (the SDK retries connection errors, 408,
  * 409, 429 and 5xx; 4xx auth/validation errors are not retried).
  */
-const OPENAI_EMBEDDING_TIMEOUT_MS = 30_000;
-const OPENAI_EMBEDDING_MAX_RETRIES = 1;
+export const OPENAI_EMBEDDING_TIMEOUT_MS = 30_000;
+export const OPENAI_EMBEDDING_MAX_RETRIES = 1;
 
 /**
  * OpenAI accepts at most 2048 inputs and ~300k tokens per embeddings
@@ -46,7 +58,7 @@ const OPENAI_EMBEDDING_MAX_RETRIES = 1;
  * are split into fixed-size batches instead (~100 chunks × a few hundred
  * tokens each stays far below either limit).
  */
-const OPENAI_EMBEDDING_BATCH_SIZE = 100;
+export const OPENAI_EMBEDDING_BATCH_SIZE = 100;
 
 /** A failure that means "OpenAI is unreachable/overloaded right now" (retry later), as opposed to "we sent it something wrong" or "we're not authorized". */
 function isTransientOpenAIError(err: unknown): boolean {
@@ -68,10 +80,20 @@ function isTransientOpenAIError(err: unknown): boolean {
  */
 export class OpenAIEmbeddingService implements EmbeddingService {
   readonly dimensions = EMBEDDING_DIMENSIONS;
-  readonly providerName = "openai";
-  readonly modelName = OPENAI_EMBEDDING_MODEL;
+  readonly providerName: string;
+  readonly modelName: string;
+  private readonly requestModel: string;
+  private readonly sendDimensions: boolean;
 
-  constructor(private readonly client: EmbeddingsClient) {}
+  constructor(
+    private readonly client: EmbeddingsClient,
+    options: OpenAIEmbeddingServiceOptions = {}
+  ) {
+    this.providerName = options.providerName ?? "openai";
+    this.modelName = options.modelName ?? OPENAI_EMBEDDING_MODEL;
+    this.requestModel = options.requestModel ?? OPENAI_EMBEDDING_MODEL;
+    this.sendDimensions = options.sendDimensions ?? true;
+  }
 
   async embed(texts: string[]): Promise<EmbeddingResult> {
     if (texts.length === 0) return { vectors: [], totalTokens: null };
@@ -94,15 +116,17 @@ export class OpenAIEmbeddingService implements EmbeddingService {
   private async embedBatch(texts: string[], globalOffset: number): Promise<EmbeddingResult> {
     let response;
     try {
-      response = await this.client.embeddings.create({
-        model: OPENAI_EMBEDDING_MODEL,
+      const requestBody: EmbeddingCreateParams = {
+        model: this.requestModel,
         input: texts,
-        dimensions: EMBEDDING_DIMENSIONS,
-      });
+        ...(this.sendDimensions ? { dimensions: EMBEDDING_DIMENSIONS } : {}),
+      };
+      response = await this.client.embeddings.create(requestBody);
     } catch (err) {
       const detail =
         err instanceof APIError && typeof err.status === "number" ? `(${err.status}) ${err.message}` : (err as Error).message;
-      const message = `OpenAI embeddings request failed: ${detail}`;
+      const prefix = this.providerName === "azure" ? "Azure OpenAI" : "OpenAI";
+      const message = `${prefix} embeddings request failed: ${redactSensitiveText(detail)}`;
       // Consistent with the Gemini provider (Phase 9.1): a transient
       // provider-side failure is AIProviderUnavailableError so callers can
       // answer 503 "try again" instead of a generic 500.
@@ -144,9 +168,11 @@ export class OpenAIEmbeddingService implements EmbeddingService {
 }
 
 export function createOpenAIEmbeddingService(): OpenAIEmbeddingService {
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    throw new ServiceNotConfiguredError("OpenAI EmbeddingService", ["OPENAI_API_KEY"]);
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey || isPlaceholderCredential(apiKey)) {
+    throw new ServiceNotConfiguredError("OpenAI EmbeddingService", [
+      "OPENAI_API_KEY (non-placeholder API key required)",
+    ]);
   }
   return new OpenAIEmbeddingService(
     new OpenAI({ apiKey, timeout: OPENAI_EMBEDDING_TIMEOUT_MS, maxRetries: OPENAI_EMBEDDING_MAX_RETRIES })

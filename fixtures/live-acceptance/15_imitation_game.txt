@@ -1,0 +1,2 @@
+The Turing test was originally introduced by Alan Turing in 1950 under the name The Imitation Game.
+It tests a machine's ability to exhibit intelligent behaviour equivalent to, or indistinguishable from, that of a human.

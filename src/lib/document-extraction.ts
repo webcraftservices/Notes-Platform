@@ -1,7 +1,14 @@
 import { Prisma, type Material, type ProcessingJob } from "@prisma/client";
 import { db } from "@/lib/db";
+import {
+  PROCESSING_JOB_BASE_SELECT,
+  hasProcessingJobQueueColumns,
+} from "@/lib/schema-compat";
 import { sendDatadogMetric } from "@/lib/observability/datadog";
 import { sendAzureMonitorMetric } from "@/lib/observability/azure-monitor";
+import { createPhaseTimer } from "@/lib/observability/perf";
+import { redactSensitiveText } from "@/lib/queue/logger";
+import { sanitizeErrorMessage } from "@/lib/safe-error";
 import { getDocumentProcessingService } from "@/lib/services/document-processing";
 import {
   MAX_DOCUMENT_EXTRACTION_BYTES,
@@ -19,6 +26,7 @@ import {
 } from "@/lib/processing-jobs";
 import {
   DOCUMENT_EXTRACTION_TYPES,
+  isMaterialEligibleForDocumentExtraction,
   resolveExtractedPages,
   shouldQueueDocumentExtraction,
 } from "@/lib/document-extraction-guard";
@@ -50,7 +58,13 @@ getDocumentExtractionScheduler().onCapacityAvailable(() => {
  * against double-firing if a caller is retried).
  */
 export async function queueDocumentExtractionIfNeeded(
-  material: { id: string; type: Material["type"]; extractedText: string | null; storageKey: string | null },
+  material: {
+    id: string;
+    type: Material["type"];
+    mimeType?: string | null;
+    extractedText: string | null;
+    storageKey: string | null;
+  },
   userId: string
 ): Promise<void> {
   if (!shouldQueueDocumentExtraction(material)) return;
@@ -245,23 +259,47 @@ export function _resetActiveExtractionRegistryForTesting(): void {
 async function failQueuedDocumentExtractionJob(jobId: string, err: unknown): Promise<void> {
   const fallbackMessage = "Document extraction failed because the queue was full or timed out.";
   const raw = err instanceof Error && err.message ? err.message : fallbackMessage;
-  const message = raw.length > 1000 ? `${raw.slice(0, 1000)}…` : raw;
+  if (err != null) {
+    console.error("[document-extraction] queued extraction job failed", {
+      jobId,
+      error: redactSensitiveText(raw),
+    });
+  }
+  const safe = sanitizeErrorMessage(raw, fallbackMessage);
+  const message = safe.length > 1000 ? `${safe.slice(0, 1000)}…` : safe;
 
   let updatedCount = 0;
   try {
-    const result = await db.processingJob.updateMany({
-      where: {
-        id: jobId,
-        type: "DOCUMENT_EXTRACTION",
-        status: "QUEUED",
-      },
-      data: {
-        status: "FAILED",
-        error: message,
-        completedAt: new Date(),
-      },
-    });
-    updatedCount = result.count;
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+    const dbRaw = db as unknown as {
+      $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+    };
+    if (hasQueueCols || typeof dbRaw.$executeRaw !== "function") {
+      const result = await db.processingJob.updateMany({
+        where: {
+          id: jobId,
+          type: "DOCUMENT_EXTRACTION",
+          status: "QUEUED",
+        },
+        data: {
+          status: "FAILED",
+          error: message,
+          completedAt: new Date(),
+        },
+      });
+      updatedCount = result.count;
+    } else {
+      const completedAt = new Date();
+      updatedCount = await dbRaw.$executeRaw`
+        UPDATE "ProcessingJob"
+        SET "status" = 'FAILED'::"JobStatus",
+            "error" = ${message},
+            "completedAt" = ${completedAt}
+        WHERE "id" = ${jobId}
+          AND "type" = 'DOCUMENT_EXTRACTION'::"JobType"
+          AND "status" = 'QUEUED'::"JobStatus"
+      `;
+    }
   } catch (writeErr) {
     console.error("[document-extraction] could not record queue failure", {
       jobId,
@@ -302,23 +340,47 @@ async function failRunningDocumentExtractionJob(
   fallbackMessage: string
 ): Promise<void> {
   const raw = err instanceof Error && err.message ? err.message : fallbackMessage;
-  const message = raw.length > 1000 ? `${raw.slice(0, 1000)}…` : raw;
+  if (err != null) {
+    console.error("[document-extraction] extraction job failed", {
+      jobId,
+      error: redactSensitiveText(raw),
+    });
+  }
+  const safe = sanitizeErrorMessage(raw, fallbackMessage);
+  const message = safe.length > 1000 ? `${safe.slice(0, 1000)}…` : safe;
 
   let updatedCount = 0;
   try {
-    const result = await db.processingJob.updateMany({
-      where: {
-        id: jobId,
-        type: "DOCUMENT_EXTRACTION",
-        status: "RUNNING",
-      },
-      data: {
-        status: "FAILED",
-        error: message,
-        completedAt: new Date(),
-      },
-    });
-    updatedCount = result.count;
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+    const dbRaw = db as unknown as {
+      $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<number>;
+    };
+    if (hasQueueCols || typeof dbRaw.$executeRaw !== "function") {
+      const result = await db.processingJob.updateMany({
+        where: {
+          id: jobId,
+          type: "DOCUMENT_EXTRACTION",
+          status: "RUNNING",
+        },
+        data: {
+          status: "FAILED",
+          error: message,
+          completedAt: new Date(),
+        },
+      });
+      updatedCount = result.count;
+    } else {
+      const completedAt = new Date();
+      updatedCount = await dbRaw.$executeRaw`
+        UPDATE "ProcessingJob"
+        SET "status" = 'FAILED'::"JobStatus",
+            "error" = ${message},
+            "completedAt" = ${completedAt}
+        WHERE "id" = ${jobId}
+          AND "type" = 'DOCUMENT_EXTRACTION'::"JobType"
+          AND "status" = 'RUNNING'::"JobStatus"
+      `;
+    }
   } catch (writeErr) {
     console.error("[document-extraction] could not record extraction failure", {
       jobId,
@@ -362,6 +424,7 @@ export async function runDocumentExtractionJob(jobId: string): Promise<void> {
   let job: ProcessingJob | null = null;
   let activeContext: ActiveExtractionContext | null = null;
   const activeTimeoutMs = getDocumentExtractionActiveTimeoutMs();
+  const perf = createPhaseTimer("worker.document_extraction", { service: "zenote-worker" });
 
   try {
     // Step 1: Wait for a scheduler slot before touching job claim status
@@ -382,7 +445,11 @@ export async function runDocumentExtractionJob(jobId: string): Promise<void> {
     }
 
     // Step 2: After obtaining the slot, attempt atomic claimJob(jobId)
-    job = await db.processingJob.findUnique({ where: { id: jobId } });
+    const hasQueueCols = await hasProcessingJobQueueColumns();
+    job = (await db.processingJob.findUnique({
+      where: { id: jobId },
+      ...(hasQueueCols ? {} : { select: PROCESSING_JOB_BASE_SELECT }),
+    })) as ProcessingJob | null;
     if (!job || job.type !== "DOCUMENT_EXTRACTION" || !job.materialId) return;
     registerJobContext?.(job);
     const activeJobUserId = job.userId;
@@ -412,18 +479,36 @@ export async function runDocumentExtractionJob(jobId: string): Promise<void> {
 
       try {
         currentContext.timeoutRecorded = true;
-        const result = await db.processingJob.updateMany({
-          where: {
-            id: jobId,
-            type: "DOCUMENT_EXTRACTION",
-            status: "RUNNING",
-          },
-          data: {
-            status: "FAILED",
-            error: timeoutErr.message,
-            completedAt: new Date(),
-          },
-        });
+        let updatedTimeoutCount = 0;
+        if (hasQueueCols || typeof (db as unknown as { $executeRaw?: unknown }).$executeRaw !== "function") {
+          const result = await db.processingJob.updateMany({
+            where: {
+              id: jobId,
+              type: "DOCUMENT_EXTRACTION",
+              status: "RUNNING",
+            },
+            data: {
+              status: "FAILED",
+              error: timeoutErr.message,
+              completedAt: new Date(),
+            },
+          });
+          updatedTimeoutCount = result.count;
+        } else {
+          const completedAt = new Date();
+          updatedTimeoutCount = await (
+            db as unknown as { $executeRaw: (s: TemplateStringsArray, ...v: unknown[]) => Promise<number> }
+          ).$executeRaw`
+            UPDATE "ProcessingJob"
+            SET "status" = 'FAILED'::"JobStatus",
+                "error" = ${timeoutErr.message},
+                "completedAt" = ${completedAt}
+            WHERE "id" = ${jobId}
+              AND "type" = 'DOCUMENT_EXTRACTION'::"JobType"
+              AND "status" = 'RUNNING'::"JobStatus"
+          `;
+        }
+        const result = { count: updatedTimeoutCount };
         if (result.count > 0) {
           notifyJobStatusChange?.({
             jobId,
@@ -462,7 +547,7 @@ export async function runDocumentExtractionJob(jobId: string): Promise<void> {
     if (!material.storageKey) {
       throw new Error("Material or its stored file could not be found.");
     }
-    if (!DOCUMENT_EXTRACTION_TYPES.has(material.type)) {
+    if (!isMaterialEligibleForDocumentExtraction(material)) {
       throw new Error(`DOCUMENT_EXTRACTION does not support material type ${material.type}.`);
     }
 
@@ -477,11 +562,13 @@ export async function runDocumentExtractionJob(jobId: string): Promise<void> {
     abortController.signal.throwIfAborted();
 
     const documentProcessing = getDocumentProcessingService();
-    const result = await documentProcessing.extractText({
-      storageKey: material.storageKey,
-      mimeType: material.mimeType ?? "",
-      signal: abortController.signal,
-    });
+    const result = await perf.measure("extract_text", () =>
+      documentProcessing.extractText({
+        storageKey: material.storageKey!,
+        mimeType: material.mimeType ?? "",
+        signal: abortController.signal,
+      })
+    );
 
     abortController.signal.throwIfAborted();
     if (currentContext.cancelled) return;
@@ -507,22 +594,58 @@ export async function runDocumentExtractionJob(jobId: string): Promise<void> {
     }
 
     let completed = false;
-    await db.$transaction(async (tx) => {
-      if (!(await completeJobWithin(tx, jobId, material.id))) return;
-      completed = true;
+    await perf.measure("tx_persist", () =>
+      db.$transaction(async (tx) => {
+        if (!(await completeJobWithin(tx, jobId, material.id))) return;
+        completed = true;
 
-      await tx.material.update({
-        where: { id: material.id, deletedAt: null },
-        data: {
-          extractedText: text.length > 0 ? text : null,
-          extractedPages: pages ? (pages as Prisma.InputJsonValue) : Prisma.DbNull,
-        },
-      });
-    });
+        let mergedMetadata: Prisma.InputJsonValue | undefined;
+        const extractionMeta = (result as { extractionMeta?: Record<string, unknown> }).extractionMeta;
+        const shouldPersistPdfPageCount = material.type === "PDF" && pages && pages.length > 0;
+        if (shouldPersistPdfPageCount || extractionMeta) {
+          const txMat = tx.material as unknown as {
+            findUnique?: (args: {
+              where: { id: string };
+              select: { metadata: true };
+            }) => Promise<{ metadata: unknown } | null>;
+          };
+          const freshMetaRow =
+            typeof txMat.findUnique === "function"
+              ? await txMat
+                  .findUnique({ where: { id: material.id }, select: { metadata: true } })
+                  .catch(() => null)
+              : null;
+          const existingRaw = freshMetaRow ? freshMetaRow.metadata : material.metadata;
+          const existingObj =
+            existingRaw && typeof existingRaw === "object" && !Array.isArray(existingRaw)
+              ? (existingRaw as Record<string, unknown>)
+              : {};
+          mergedMetadata = {
+            ...existingObj,
+            ...(shouldPersistPdfPageCount ? { pageCount: pages!.length } : {}),
+            ...(extractionMeta ? { extraction: extractionMeta } : {}),
+          } as Prisma.InputJsonValue;
+        }
+
+        await tx.material.update({
+          where: { id: material.id, deletedAt: null },
+          data: {
+            extractedText: text.length > 0 ? text : null,
+            extractedPages: pages ? (pages as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+            ...(mergedMetadata !== undefined ? { metadata: mergedMetadata } : {}),
+          },
+        });
+      })
+    );
 
     if (text.length > 0 && completed) {
-      await queueEmbeddingJob(job.userId, material.id);
+      await perf.measure("queue_embedding", () => queueEmbeddingJob(job!.userId, material.id));
     }
+    perf.emit({
+      materialType: material.type,
+      pageCount: material.type === "PDF" && pages ? pages.length : undefined,
+      completed,
+    });
   } catch (err) {
     const classification = classifyExtractionError(err, activeContext?.abortController.signal);
     if (classification === "cancelled") {
@@ -543,6 +666,10 @@ export async function runDocumentExtractionJob(jobId: string): Promise<void> {
       err,
       "Document extraction failed for an unknown reason."
     );
+    perf.emit({
+      materialType: job?.type,
+      outcome: "failed",
+    });
   } finally {
     if (activeContext?.timeoutTimer) {
       clearTimeout(activeContext.timeoutTimer);

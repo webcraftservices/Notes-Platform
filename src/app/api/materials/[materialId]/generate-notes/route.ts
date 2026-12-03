@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
+import { nanoid } from "nanoid";
 import { db } from "@/lib/db";
 import { getSessionUser, getAccessibleMaterial, NotAuthorizedError } from "@/lib/access";
+import { isSpreadsheetMimeType } from "@/lib/mime";
 import {
   runNoteGenerationJob,
   MAX_DOCUMENT_NOTE_GEN_CHARS,
@@ -10,7 +12,19 @@ import { jsonError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-respons
 import { createJobIfNoneActive } from "@/lib/processing-jobs";
 import { dispatchProcessingJob } from "@/lib/queue/dispatcher";
 import { rateLimit } from "@/lib/rate-limit";
-import { assertWithinAIQuota, AIQuotaExceededError } from "@/lib/ai-quota";
+import * as aiQuota from "@/lib/ai-quota";
+import { AIQuotaExceededError } from "@/lib/ai-quota";
+import {
+  EntitlementQuotaExceededError,
+  releaseReservation,
+  reserveAIQuotaWithLegacyFallback,
+} from "@/lib/billing/entitlements";
+import {
+  assertCostProtectionClear,
+  CostAnomalyThrottleError,
+  EmergencyControlActiveError,
+} from "@/lib/billing/cost-protection";
+import { getUserPlanLimits } from "@/lib/plans";
 
 /** Phase 9.4 — this AI generation route had no throttle; same class/limit as flashcard and quiz generation. */
 const NOTE_GENERATION_RATE_LIMIT = { limit: 5, windowSeconds: 60 };
@@ -37,8 +51,14 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
     const material = await getAccessibleMaterial(params.materialId, user.id);
     if (!material) return NOT_FOUND();
 
-    if (!SUPPORTED_NOTE_GEN_TYPES.has(material.type)) {
-      return jsonError("AI notes can only be generated from audio, video, PDF, Word documents, PowerPoint presentations, or Google Docs.", 400);
+    const isSupportedForNotes =
+      SUPPORTED_NOTE_GEN_TYPES.has(material.type) ||
+      (material.type === "OTHER" && isSpreadsheetMimeType(material.mimeType));
+    if (!isSupportedForNotes) {
+      return jsonError(
+        "AI notes can only be generated from audio, video, PDF, Word documents, PowerPoint presentations, Excel/CSV spreadsheets, text/Markdown files, OCR images, or Google Docs.",
+        400
+      );
     }
     if (!material.topicId) {
       return jsonError("Attach this material to a topic before generating AI notes from it.", 409);
@@ -58,6 +78,7 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
             type: material.type === "GOOGLE_DOC" ? "GOOGLE_SYNC" : "DOCUMENT_EXTRACTION",
             status: { in: ["QUEUED", "RUNNING"] },
           },
+          select: { id: true, status: true },
         });
         if (activeExtraction) {
           return jsonError("Document text extraction is still in progress. Please wait a moment and try again.", 409, {
@@ -78,27 +99,87 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
       }
     }
 
-    // AI quota enforcement: check before creating job or invoking model
-    await assertWithinAIQuota(user.id);
+    // Cost protection & atomic AI note quota reservation before job execution
+    await assertCostProtectionClear({
+      userId: user.id,
+      controlKey: "EMERGENCY_DISABLE_AI",
+      operation: "note_generation",
+    });
 
-    // Atomic check-and-create (Phase 9.4). Previously two overlapping
-    // requests could both pass the "no active job" check and each append a
-    // full set of AI blocks to the user's note.
+    const operationId = `ai-note:${material.id}:${nanoid(12)}`;
+    const reservation = await reserveAIQuotaWithLegacyFallback(aiQuota, {
+      userId: user.id,
+      resourceType: "AI_NOTE",
+      operationId,
+      ttlMs: 20 * 60 * 1000,
+    });
+
+    // Atomic check-and-create (Phase 9.4). If an active job already exists (`!created`),
+    // release the duplicate reservation immediately so double-clicks never double-consume.
     const { job, created } = await createJobIfNoneActive({
       userId: user.id,
       materialId: material.id,
       type: "AI_NOTE_GENERATION",
       ...(material.groupId ? { verifyActorMembership: true } : {}),
     });
-    if (!created || !job) return NextResponse.json({ job });
+    if (!created || !job) {
+      if (reservation) {
+        await releaseReservation({
+          reservationId: reservation.id,
+          reason: "Duplicate note generation request coalesced into existing active job.",
+        }).catch(() => undefined);
+      }
+      return NextResponse.json({ job });
+    }
+
+    if (reservation && typeof (db.processingJob as { update?: unknown })?.update === "function") {
+      await db.processingJob
+        .update({
+          where: { id: job.id },
+          data: { metadata: { reservationId: reservation.id, operationId } },
+        })
+        .catch(() => undefined);
+      if (typeof (db.quotaReservation as { update?: unknown })?.update === "function") {
+        await db.quotaReservation
+          .update({
+            where: { id: reservation.id },
+            data: { jobId: job.id },
+          })
+          .catch(() => undefined);
+      }
+    }
+
+    const planLimits = await getUserPlanLimits(user.id).catch(() => null);
+    const priority =
+      planLimits?.priorityProcessing === "PRIORITY"
+        ? 1
+        : planLimits?.priorityProcessing === "STANDARD"
+          ? 5
+          : 10;
 
     void dispatchProcessingJob(job.id, "AI_NOTE_GENERATION", {
+      priority,
       inProcessRunner: runNoteGenerationJob,
     });
 
     return NextResponse.json({ job }, { status: 202 });
   } catch (err) {
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
+    if (err instanceof EmergencyControlActiveError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    if (err instanceof CostAnomalyThrottleError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    if (err instanceof EntitlementQuotaExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resourceType: err.resourceType,
+        available: err.available,
+        required: err.required,
+        plan: err.canonicalPlan,
+      });
+    }
     if (err instanceof AIQuotaExceededError) {
       return jsonError(
         "You've used all of your AI credits for this billing period. Upgrade your plan or wait for it to reset.",

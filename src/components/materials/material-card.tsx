@@ -1,6 +1,11 @@
 import Link from "next/link";
 import type { MaterialListItem } from "@/lib/material-list-select";
-import { getMaterialIcon, getMaterialLabel, formatBytes, formatDuration } from "@/lib/material-style";
+import {
+  getMaterialDisplayLabel,
+  getMaterialIcon,
+  formatBytes,
+  formatDuration,
+} from "@/lib/material-style";
 import { MaterialActionsMenu } from "@/components/materials/material-actions-menu";
 import { Badge } from "@/components/ui/badge";
 import { Loader2, AlertCircle } from "lucide-react";
@@ -21,7 +26,7 @@ export function MaterialCard({ material }: { material: MaterialListItem }) {
           {material.title}
         </h3>
         <div className="mt-1.5 flex items-center gap-2 text-xs text-ink-faint dark:text-white/30">
-          <span>{getMaterialLabel(material.type)}</span>
+          <span>{getMaterialDisplayLabel(material.type, material.mimeType, material.originalFilename)}</span>
           {material.sizeBytes ? <span>· {formatBytes(material.sizeBytes)}</span> : null}
           {material.durationSeconds ? <span>· {formatDuration(material.durationSeconds)}</span> : null}
         </div>

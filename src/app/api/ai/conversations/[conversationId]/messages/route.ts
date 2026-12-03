@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { nanoid } from "nanoid";
 import { db } from "@/lib/db";
 import {
   getSessionUser,
@@ -20,8 +21,26 @@ import { getAIService } from "@/lib/services/ai";
 import { ServiceNotConfiguredError, AIProviderUnavailableError } from "@/lib/services/interfaces";
 import { zodError, jsonError, UNAUTHORIZED, NOT_FOUND, FORBIDDEN, logServerError } from "@/lib/api-response";
 import { rateLimit } from "@/lib/rate-limit";
-import { assertWithinAIQuota, assertAiTutorEntitlement, AIQuotaExceededError, AITutorNotEnabledError } from "@/lib/ai-quota";
+import * as aiQuota from "@/lib/ai-quota";
+import {
+  assertAiTutorEntitlement,
+  AIQuotaExceededError,
+  AITutorNotEnabledError,
+} from "@/lib/ai-quota";
 import { recordAIUsage } from "@/lib/ai-usage";
+import {
+  EntitlementQuotaExceededError,
+  finalizeReservation,
+  releaseReservation,
+  reserveAIQuotaWithLegacyFallback,
+} from "@/lib/billing/entitlements";
+import {
+  assertCostProtectionClear,
+  CostAnomalyThrottleError,
+  EmergencyControlActiveError,
+  estimateAICostUsd,
+  recordProviderCostEvent,
+} from "@/lib/billing/cost-protection";
 import { getOrCreateRequestId } from "@/lib/observability/request-id";
 import { sendDatadogMetric } from "@/lib/observability/datadog";
 import { sendAzureMonitorMetric } from "@/lib/observability/azure-monitor";
@@ -147,10 +166,22 @@ export async function POST(req: Request, { params }: { params: { conversationId:
       user.id
     );
 
-    // Quota check: after authorization, before the expensive AI call
-    // (task §9/§13). Deliberately NOT wrapped in the try/catch's generic
-    // rethrow — mapped to its own stable 429 below.
-    await assertWithinAIQuota(user.id);
+    // Cost protection + atomic quota reservation before expensive AI call
+    const resourceType = isTutorConversation ? "AI_TUTOR" : "AI_MATERIAL_QA";
+    await assertCostProtectionClear({
+      userId: user.id,
+      controlKey: "EMERGENCY_DISABLE_AI",
+      operation: isTutorConversation ? "ai_tutor" : "ai_material_qa",
+    });
+
+    const operationId = `ai-msg:${conversation.id}:${requestId || nanoid(12)}`;
+    const reservation = await reserveAIQuotaWithLegacyFallback(aiQuota, {
+      userId: user.id,
+      resourceType,
+      operationId,
+      requestId,
+      ttlMs: 5 * 60 * 1000,
+    });
 
     // Bounded to the most recent MAX_CHAT_HISTORY_MESSAGES turns — see that
     // constant's doc comment (lib/ai-chat.ts) for why. Negative `take` with
@@ -163,10 +194,21 @@ export async function POST(req: Request, { params }: { params: { conversationId:
       take: -MAX_CHAT_HISTORY_MESSAGES,
     });
 
-    const chunks = await retrieveRelevantChunks(parsed.data.content, scope, user.id);
+    let chunks;
+    try {
+      chunks = await retrieveRelevantChunks(parsed.data.content, scope, user.id);
 
-    if (isTutorConversation && chunks.length === 0) {
-      throw new TutorInsufficientMaterialError();
+      if (isTutorConversation && chunks.length === 0) {
+        throw new TutorInsufficientMaterialError();
+      }
+    } catch (preAiErr) {
+      if (reservation) {
+        await releaseReservation({
+          reservationId: reservation.id,
+          reason: preAiErr instanceof Error ? preAiErr.message : "Pre-AI validation failed",
+        }).catch(() => undefined);
+      }
+      throw preAiErr;
     }
 
     const context = buildContextBlock(chunks) ?? undefined;
@@ -184,6 +226,25 @@ export async function POST(req: Request, { params }: { params: { conversationId:
         context,
       });
     } catch (aiErr) {
+      if (reservation) {
+        await releaseReservation({
+          reservationId: reservation.id,
+          reason: aiErr instanceof Error ? aiErr.message : "AI chat call failed",
+        }).catch(() => undefined);
+      }
+      await recordProviderCostEvent({
+        userId: user.id,
+        resourceType,
+        operation: isTutorConversation ? "tutor_chat" : "material_qa_chat",
+        provider: ai.providerName,
+        model: ai.modelName,
+        requestId,
+        reservationId: reservation?.id ?? null,
+        durationMs: Date.now() - aiCallStartedAt,
+        success: false,
+        estimatedCostUsd: 0,
+        errorCategory: aiErr instanceof AIProviderUnavailableError ? "unavailable" : "unexpected",
+      }).catch(() => undefined);
       // Phase 9.2 §D — safe AI observability: provider/model/operation/
       // duration/failure-category only, never the prompt or the error's
       // own message (which could echo back retrieved context/chunks).
@@ -304,6 +365,24 @@ export async function POST(req: Request, { params }: { params: { conversationId:
         return [createdUserMessage, createdAssistantMessage];
       });
     } catch (persistErr) {
+      const estCost = estimateAICostUsd({
+        provider: ai.providerName,
+        model: ai.modelName,
+        tokensInput: result.tokensInput,
+        tokensOutput: result.tokensOutput,
+      });
+      if (reservation) {
+        await releaseReservation({
+          reservationId: reservation.id,
+          reason: "Message persistence failed after AI call",
+          providerCostIncurred: true,
+          provider: ai.providerName,
+          model: ai.modelName,
+          tokensInput: result.tokensInput ?? undefined,
+          tokensOutput: result.tokensOutput ?? undefined,
+          estimatedCostUsd: estCost,
+        }).catch(() => undefined);
+      }
       await recordAIUsage({
         userId: user.id,
         workspaceId: scope.ownerType === "workspace" ? scope.workspaceId : null,
@@ -317,6 +396,38 @@ export async function POST(req: Request, { params }: { params: { conversationId:
       });
       throw persistErr;
     }
+
+    const estCost = estimateAICostUsd({
+      provider: ai.providerName,
+      model: ai.modelName,
+      tokensInput: result.tokensInput,
+      tokensOutput: result.tokensOutput,
+    });
+    if (reservation) {
+      await finalizeReservation({
+        reservationId: reservation.id,
+        actualQuantity: 1,
+        provider: ai.providerName,
+        model: ai.modelName,
+        tokensInput: result.tokensInput ?? undefined,
+        tokensOutput: result.tokensOutput ?? undefined,
+        estimatedCostUsd: estCost,
+      }).catch(() => undefined);
+    }
+    await recordProviderCostEvent({
+      userId: user.id,
+      resourceType,
+      operation: isTutorConversation ? "tutor_chat" : "material_qa_chat",
+      provider: ai.providerName,
+      model: ai.modelName,
+      requestId,
+      reservationId: reservation?.id ?? null,
+      tokensInput: result.tokensInput,
+      tokensOutput: result.tokensOutput,
+      durationMs: latencyMs,
+      success: true,
+      estimatedCostUsd: estCost,
+    }).catch(() => undefined);
 
     // Best-effort — never blocks or fails the response (see lib/ai-usage.ts).
     await recordAIUsage({
@@ -334,6 +445,21 @@ export async function POST(req: Request, { params }: { params: { conversationId:
     return NextResponse.json({ userMessage, assistantMessage });
   } catch (err) {
     if (err instanceof NotAuthorizedError) return FORBIDDEN();
+    if (err instanceof EmergencyControlActiveError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    if (err instanceof CostAnomalyThrottleError) {
+      return jsonError(err.message, err.status, { code: err.code });
+    }
+    if (err instanceof EntitlementQuotaExceededError) {
+      return jsonError(err.message, err.status, {
+        code: err.code,
+        resourceType: err.resourceType,
+        available: err.available,
+        required: err.required,
+        plan: err.canonicalPlan,
+      });
+    }
     if (err instanceof AITutorNotEnabledError) return jsonError(err.message, 403, { code: "AI_TUTOR_NOT_ENABLED" });
     if (err instanceof TutorInsufficientMaterialError) {
       return jsonError(err.message, 409, { code: "TUTOR_INSUFFICIENT_MATERIAL" });

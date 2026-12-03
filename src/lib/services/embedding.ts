@@ -1,5 +1,8 @@
-import type { EmbeddingService } from "./interfaces";
-import { ServiceNotConfiguredError } from "./interfaces";
+import { EMBEDDING_DIMENSIONS, ServiceNotConfiguredError, type EmbeddingService } from "./interfaces";
+import { createOpenAIEmbeddingService } from "./embedding-openai";
+import { createAzureOpenAIEmbeddingService } from "./embedding-azure";
+
+export { EMBEDDING_DIMENSIONS };
 
 /**
  * MaterialChunk.embedding is a pgvector `vector(1536)` column (see
@@ -17,38 +20,32 @@ import { ServiceNotConfiguredError } from "./interfaces";
  * dimension and re-embed every existing MaterialChunk). See
  * docs/ai-setup.md.
  */
-export const EMBEDDING_DIMENSIONS = 1536;
 
 /**
- * EMBEDDING_PROVIDER selects the backend explicitly ("openai" | "google"),
- * matching the two options already named in .env.example. Only "openai"
- * has a concrete implementation so far (embedding-openai.ts) — chosen as
- * the default in .env.example alongside AI_PROVIDER=gemini so ingestion
- * and RAG retrieval work out of the box with a single OPENAI_API_KEY,
- * without requiring OpenAI as the text-generation provider too.
+ * EMBEDDING_PROVIDER selects the backend explicitly ("openai" | "azure").
+ * Supports direct OpenAI (`embedding-openai.ts`) and Azure OpenAI
+ * (`embedding-azure.ts`) behind the single `EmbeddingService` interface.
  *
- * Same lazy-`require()` + factory pattern as getAIService()/getSpeechService()
- * — a real provider file exports a `createXxxService()` factory that reads
- * its own API key and throws ServiceNotConfiguredError itself if missing,
- * so this registry function never inlines provider-specific config/auth
- * logic. Adding "google" later means creating embedding-google.ts
- * following the exact same shape (implementing EmbeddingService, including
- * `providerName`/`modelName` and returning real `totalTokens` — see
- * interfaces.ts) and adding one more branch here — never inlined into
- * this function.
+ * IMPORTANT — embedding dimension is fixed at 1536 (`MaterialChunk.embedding`
+ * and `NoteChunk.embedding` are PostgreSQL `vector(1536)` columns). Any configured
+ * OpenAI or Azure OpenAI deployment MUST produce 1536-dimensional vectors
+ * (e.g. `text-embedding-3-small`). See docs/ai-setup.md.
  */
 export function getEmbeddingService(): EmbeddingService {
-  const provider = process.env.EMBEDDING_PROVIDER;
+  const provider = process.env.EMBEDDING_PROVIDER?.trim();
 
   if (provider === "openai") {
-    const { createOpenAIEmbeddingService } = require("./embedding-openai") as typeof import("./embedding-openai");
     return createOpenAIEmbeddingService();
+  }
+
+  if (provider === "azure") {
+    return createAzureOpenAIEmbeddingService();
   }
 
   throw new ServiceNotConfiguredError("EmbeddingService", [
     provider
       ? `no concrete EmbeddingService implementation exists yet for EMBEDDING_PROVIDER="${provider}"`
-      : 'EMBEDDING_PROVIDER ("openai" or "google")',
-    "OPENAI_API_KEY, once EMBEDDING_PROVIDER is set to \"openai\" — see docs/ai-setup.md",
+      : 'EMBEDDING_PROVIDER ("openai" or "azure")',
+    'OPENAI_API_KEY (when EMBEDDING_PROVIDER="openai") or AZURE_OPENAI_* vars (when EMBEDDING_PROVIDER="azure") — see docs/ai-setup.md',
   ]);
 }

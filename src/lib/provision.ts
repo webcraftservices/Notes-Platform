@@ -34,12 +34,6 @@ async function runProvisioning(tx: DbOrTx, userId: string) {
     create: { userId },
   });
 
-  await tx.subscription.upsert({
-    where: { userId },
-    update: {},
-    create: { userId, plan: "FREE" },
-  });
-
   const existingWorkspace = await tx.workspaceMember.findFirst({ where: { userId } });
   if (!existingWorkspace) {
     await tx.workspace.create({
@@ -52,4 +46,13 @@ async function runProvisioning(tx: DbOrTx, userId: string) {
       },
     });
   }
+
+  // Selective projection prevents Prisma from querying unmigrated columns
+  // (e.g. externalSubscriptionId, billingInterval) when returning the row
+  await tx.subscription.upsert({
+    where: { userId },
+    update: {},
+    create: { userId, plan: "FREE" },
+    select: { id: true, plan: true },
+  });
 }

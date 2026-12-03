@@ -164,11 +164,12 @@ describe("buildNoteEligibleMaterials", () => {
     });
   });
 
-  it("excludes unsupported material types like IMAGE, LINK, OTHER, and TEXT", () => {
+  it("includes IMAGE, TEXT, and spreadsheet OTHER when ready or processing, and excludes LINK/plain OTHER", () => {
     const materials = [
       { id: "m-img", title: "Diagram.png", type: "IMAGE" as const },
       { id: "m-link", title: "Reference Link", type: "LINK" as const },
       { id: "m-other", title: "Archive.zip", type: "OTHER" as const },
+      { id: "m-xlsx", title: "LabData.xlsx", type: "OTHER" as const, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
       { id: "m-text", title: "Snippet.txt", type: "TEXT" as const },
     ];
 
@@ -176,11 +177,11 @@ describe("buildNoteEligibleMaterials", () => {
       materials,
       transcriptByMaterial: new Map(),
       latestJobByMaterial: new Map(),
-      readyDocIdSet: new Set(["m-img", "m-link", "m-other", "m-text"]),
-      processingDocIdSet: new Set(["m-img", "m-link", "m-other", "m-text"]),
+      readyDocIdSet: new Set(["m-img", "m-link", "m-other", "m-xlsx", "m-text"]),
+      processingDocIdSet: new Set(["m-img", "m-link", "m-other", "m-xlsx", "m-text"]),
     });
 
-    expect(result).toHaveLength(0);
+    expect(result.map((r) => r.id)).toEqual(["m-img", "m-xlsx", "m-text"]);
   });
 
   it("excludes materials that have neither ready content nor active processing", () => {

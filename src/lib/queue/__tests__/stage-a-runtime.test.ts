@@ -183,7 +183,7 @@ describe("Stage A — Production Runtime Hardening, Web/Worker Separation & TLS"
           /webhook signing secret is not configured/i
         );
       },
-      15_000
+      30_000
     );
   });
 

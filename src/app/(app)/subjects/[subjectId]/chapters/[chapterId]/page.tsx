@@ -39,7 +39,7 @@ export default async function ChapterDetailPage({
           ]}
         />
       </Topbar>
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
         <div className="mx-auto max-w-4xl">
           <ChapterTabs chapter={chapter} subjectId={subject.id} topics={topics} materials={materials} />
         </div>

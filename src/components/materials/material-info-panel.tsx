@@ -1,7 +1,12 @@
 import Link from "next/link";
 import type { Material } from "@prisma/client";
 import { formatDistanceToNow } from "date-fns";
-import { getMaterialLabel, formatBytes, formatDuration } from "@/lib/material-style";
+import {
+  getMaterialDisplayLabel,
+  getMaterialLabel,
+  formatBytes,
+  formatDuration,
+} from "@/lib/material-style";
 import { TagEditor } from "@/components/materials/tag-editor";
 import { GoogleSourceCard } from "@/components/materials/google-source-card";
 
@@ -33,7 +38,10 @@ export function MaterialInfoPanel({ material, scope }: { material: Material; sco
           Details
         </h3>
         <dl className="space-y-2.5 text-sm">
-          <Row label="Type" value={getMaterialLabel(material.type)} />
+          <Row
+            label="Type"
+            value={getMaterialDisplayLabel(material.type, material.mimeType, material.originalFilename)}
+          />
           {material.sizeBytes ? <Row label="Size" value={formatBytes(material.sizeBytes)} /> : null}
           {material.durationSeconds ? (
             <Row label="Duration" value={formatDuration(material.durationSeconds)} />
@@ -43,6 +51,22 @@ export function MaterialInfoPanel({ material, scope }: { material: Material; sco
           ) : null}
           {typeof metadata.width === "number" && typeof metadata.height === "number" ? (
             <Row label="Dimensions" value={`${metadata.width} × ${metadata.height}`} />
+          ) : null}
+          {typeof (metadata.extraction as Record<string, unknown> | undefined)?.extractionMethod === "string" ? (
+            <Row
+              label="Extraction"
+              value={String((metadata.extraction as Record<string, unknown>).extractionMethod)}
+            />
+          ) : null}
+          {(metadata.extraction as Record<string, unknown> | undefined)?.ocrUsed === true ? (
+            <Row
+              label="OCR"
+              value={
+                typeof (metadata.extraction as Record<string, unknown>).ocrPageCount === "number"
+                  ? `RapidOCR (${(metadata.extraction as Record<string, unknown>).ocrPageCount} page(s))`
+                  : "RapidOCR"
+              }
+            />
           ) : null}
           <Row label="Uploaded" value={formatDistanceToNow(new Date(material.createdAt), { addSuffix: true })} />
         </dl>

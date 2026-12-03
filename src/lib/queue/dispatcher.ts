@@ -24,9 +24,12 @@ import {
   createBullMqRedisConnection,
   isBullMqEnabled,
   isDedicatedWorkerMode,
+  isEmbeddedWorkerEnabled,
   resolveBullMqRedisConfig,
 } from "@/lib/queue/connection";
 import { logRuntimeEvent } from "@/lib/queue/logger";
+import { isEmbeddedWorkerReady } from "@/lib/queue/worker-state";
+import { createPhaseTimer } from "@/lib/observability/perf";
 
 export const PROCESSING_QUEUE_NAME = "zenote-processing-jobs";
 
@@ -51,20 +54,39 @@ export interface DispatchJobResult {
 
 const QUEUE_INIT_RETRY_COOLDOWN_MS = 15_000;
 
-let sharedQueue: Queue<QueuedProcessingJobPayload> | null = null;
-let sharedQueueConnection: IORedis | null = null;
-let lastQueueInitFailureAt: number | null = null;
+interface DispatcherGlobalState {
+  sharedQueue: Queue<QueuedProcessingJobPayload> | null;
+  sharedQueueConnection: IORedis | null;
+  lastQueueInitFailureAt: number | null;
+}
+
+const DISPATCHER_STATE_SYMBOL = Symbol.for("zenote.queue.dispatcherState");
+
+function getDispatcherState(): DispatcherGlobalState {
+  const globalObj = globalThis as unknown as {
+    [DISPATCHER_STATE_SYMBOL]?: DispatcherGlobalState;
+  };
+  if (!globalObj[DISPATCHER_STATE_SYMBOL]) {
+    globalObj[DISPATCHER_STATE_SYMBOL] = {
+      sharedQueue: null,
+      sharedQueueConnection: null,
+      lastQueueInitFailureAt: null,
+    };
+  }
+  return globalObj[DISPATCHER_STATE_SYMBOL];
+}
 
 /**
  * Returns or initializes the shared BullMQ `Queue` instance when TCP Redis is enabled.
  * Retries automatically after `QUEUE_INIT_RETRY_COOLDOWN_MS` if initialization failed previously.
  */
 export function getProcessingQueue(): Queue<QueuedProcessingJobPayload> | null {
-  if (sharedQueue) return sharedQueue;
+  const state = getDispatcherState();
+  if (state.sharedQueue) return state.sharedQueue;
   if (!isBullMqEnabled()) return null;
   if (
-    lastQueueInitFailureAt !== null &&
-    Date.now() - lastQueueInitFailureAt < QUEUE_INIT_RETRY_COOLDOWN_MS
+    state.lastQueueInitFailureAt !== null &&
+    Date.now() - state.lastQueueInitFailureAt < QUEUE_INIT_RETRY_COOLDOWN_MS
   ) {
     return null;
   }
@@ -86,10 +108,10 @@ export function getProcessingQueue(): Queue<QueuedProcessingJobPayload> | null {
       );
     });
     connection.on("ready", () => {
-      lastQueueInitFailureAt = null;
+      state.lastQueueInitFailureAt = null;
     });
 
-    sharedQueue = new Queue<QueuedProcessingJobPayload>(getProcessingQueueName(), {
+    state.sharedQueue = new Queue<QueuedProcessingJobPayload>(getProcessingQueueName(), {
       connection,
       defaultJobOptions: {
         attempts: 3,
@@ -107,11 +129,11 @@ export function getProcessingQueue(): Queue<QueuedProcessingJobPayload> | null {
         },
       },
     });
-    sharedQueueConnection = connection;
-    lastQueueInitFailureAt = null;
-    return sharedQueue;
+    state.sharedQueueConnection = connection;
+    state.lastQueueInitFailureAt = null;
+    return state.sharedQueue;
   } catch (err) {
-    lastQueueInitFailureAt = Date.now();
+    state.lastQueueInitFailureAt = Date.now();
     if (connection) {
       connection.disconnect();
     }
@@ -132,14 +154,15 @@ export function getProcessingQueue(): Queue<QueuedProcessingJobPayload> | null {
  * (used during graceful shutdown and tests).
  */
 export async function closeProcessingQueue(): Promise<void> {
-  if (sharedQueue) {
-    const q = sharedQueue;
-    sharedQueue = null;
+  const state = getDispatcherState();
+  if (state.sharedQueue) {
+    const q = state.sharedQueue;
+    state.sharedQueue = null;
     await q.close().catch(() => undefined);
   }
-  if (sharedQueueConnection) {
-    const conn = sharedQueueConnection;
-    sharedQueueConnection = null;
+  if (state.sharedQueueConnection) {
+    const conn = state.sharedQueueConnection;
+    state.sharedQueueConnection = null;
     try {
       if (conn.status !== "end") {
         await Promise.race([
@@ -153,7 +176,7 @@ export async function closeProcessingQueue(): Promise<void> {
       }
     }
   }
-  lastQueueInitFailureAt = null;
+  state.lastQueueInitFailureAt = null;
 }
 
 /**
@@ -213,7 +236,7 @@ export function buildQueueJobId(type: JobType, jobId: string): string {
 export function setProcessingQueueForTests(
   queue: Queue<QueuedProcessingJobPayload> | null
 ): void {
-  sharedQueue = queue;
+  getDispatcherState().sharedQueue = queue;
 }
 
 /**
@@ -231,12 +254,14 @@ export async function dispatchProcessingJob(
   type: JobType,
   options: {
     delayMs?: number;
+    priority?: number;
     forceBullMqOnly?: boolean;
     awaitInProcess?: boolean;
     replaceStaleQueueJob?: boolean;
     inProcessRunner?: (jobId: string) => Promise<unknown> | unknown;
   } = {}
 ): Promise<DispatchJobResult> {
+  const perf = createPhaseTimer("queue.dispatch", { service: "zenote-queue" });
   const runInProcess = (): Promise<void> => {
     if (options.inProcessRunner) {
       return Promise.resolve(options.inProcessRunner(jobId)).then(() => undefined);
@@ -246,13 +271,21 @@ export async function dispatchProcessingJob(
 
   const queue = getProcessingQueue();
   const queueJobId = buildQueueJobId(type, jobId);
-  const dedicatedWorkerOnly =
+  const externalWorkerAuthoritative =
     options.forceBullMqOnly === true || isDedicatedWorkerMode();
+  const embeddedWorkerAuthoritative =
+    !options.awaitInProcess &&
+    isEmbeddedWorkerEnabled() &&
+    isEmbeddedWorkerReady();
+  const skipInProcessExecution =
+    externalWorkerAuthoritative || embeddedWorkerAuthoritative;
 
   if (queue) {
     try {
       if (options.replaceStaleQueueJob) {
-        const existingJob = await queue.getJob(queueJobId).catch(() => undefined);
+        const existingJob = await perf.measure("queue_get_job", () =>
+          queue.getJob(queueJobId).catch(() => undefined)
+        );
         if (existingJob) {
           const [isDone, isFailed] = await Promise.all([
             existingJob.isCompleted().catch(() => false),
@@ -264,27 +297,36 @@ export async function dispatchProcessingJob(
         }
       }
 
-      await queue.add(
-        type,
-        {
-          jobId,
+      await perf.measure("queue_add", () =>
+        queue.add(
           type,
-          enqueuedAt: new Date().toISOString(),
-        },
-        {
-          jobId: queueJobId,
-          ...(options.delayMs ? { delay: options.delayMs } : {}),
-        }
+          {
+            jobId,
+            type,
+            enqueuedAt: new Date().toISOString(),
+          },
+          {
+            jobId: queueJobId,
+            ...(options.delayMs ? { delay: options.delayMs } : {}),
+            ...(typeof options.priority === "number" ? { priority: options.priority } : {}),
+          }
+        )
       );
 
-      if (!dedicatedWorkerOnly) {
+      if (!skipInProcessExecution) {
         const execPromise = runInProcess();
         if (options.awaitInProcess) {
-          await execPromise;
+          await perf.measure("in_process", () => execPromise);
         } else {
           void execPromise;
         }
       }
+
+      perf.emit({
+        type,
+        mode: "bullmq",
+        skippedDuplicateInProcess: skipInProcessExecution,
+      });
 
       return {
         jobId,
@@ -297,7 +339,7 @@ export async function dispatchProcessingJob(
         "error",
         {
           service: "zenote-queue",
-          event: dedicatedWorkerOnly
+          event: externalWorkerAuthoritative
             ? "bullmq_enqueue_failed_dedicated"
             : "bullmq_enqueue_failed_fallback",
           jobId,
@@ -306,24 +348,20 @@ export async function dispatchProcessingJob(
         },
         err
       );
-      if (dedicatedWorkerOnly) {
-        // In dedicated-worker mode we still avoid crashing caller HTTP handlers
-        // when Postgres ProcessingJob is already safely persisted as QUEUED
-        // (reconcileStrandedProcessingJobs will pick it up), unless Redis is down
-        // in which case in-process fallback only runs if not forced BullMQ-only.
-        if (options.forceBullMqOnly) {
-          throw err;
-        }
+      if (externalWorkerAuthoritative && options.forceBullMqOnly) {
+        throw err;
       }
     }
   }
 
   const execPromise = runInProcess();
   if (options.awaitInProcess) {
-    await execPromise;
+    await perf.measure("in_process", () => execPromise);
   } else {
     void execPromise;
   }
+
+  perf.emit({ type, mode: "in_process" });
 
   return {
     jobId,

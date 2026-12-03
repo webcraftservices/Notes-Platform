@@ -7,7 +7,9 @@
  */
 
 import { NextResponse } from "next/server";
-import { getSessionUser } from "@/lib/access";
+import { nanoid } from "nanoid";
+import { db } from "@/lib/db";
+import { getSessionUser, NotAuthorizedError } from "@/lib/access";
 import { resolveUserSearchScope } from "@/lib/search/search-access";
 import {
   executeLexicalSearch,
@@ -29,6 +31,12 @@ import {
   type SearchMode,
 } from "@/lib/validation/search";
 import { logServerError } from "@/lib/api-response";
+import {
+  EntitlementQuotaExceededError,
+  finalizeReservation,
+  releaseReservation,
+  reserveQuota,
+} from "@/lib/billing/entitlements";
 
 export const dynamic = "force-dynamic";
 
@@ -112,6 +120,9 @@ export async function GET(req: Request) {
     try {
       scope = await resolveUserSearchScope(user.id);
     } catch (scopeError) {
+      if (scopeError instanceof NotAuthorizedError) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
       if (
         scopeError instanceof Error &&
         (scopeError.message.includes("No primary workspace") ||
@@ -133,7 +144,16 @@ export async function GET(req: Request) {
 
     let allScoredHits: SearchHit[] = [];
 
-    // 5. Mode Execution
+    // 5. Mode Execution (with server-side SEMANTIC_SEARCH quota enforcement)
+    const dbAny = db as unknown as {
+      $transaction?: unknown;
+      entitlementBucket?: { findMany?: unknown };
+    };
+    const canEnforceSemanticQuota =
+      typeof dbAny.$transaction === "function" &&
+      typeof dbAny.entitlementBucket?.findMany === "function";
+    let semanticLimited = false;
+
     if (mode === "lexical") {
       const rawLexicalHits = await executeLexicalSearch({
         query: q,
@@ -184,6 +204,33 @@ export async function GET(req: Request) {
         return NextResponse.json(createEmptyResponse(q, mode, limit, offset));
       }
 
+      let semanticReservationId: string | null = null;
+      if (canEnforceSemanticQuota) {
+        try {
+          const res = await reserveQuota({
+            userId: user.id,
+            resourceType: "SEMANTIC_SEARCH",
+            quantity: 1,
+            operationId: `semantic-search:${user.id}:${nanoid(12)}`,
+            ttlMs: 60 * 1000,
+          });
+          semanticReservationId = res.id;
+        } catch (err) {
+          if (err instanceof EntitlementQuotaExceededError) {
+            return NextResponse.json(
+              {
+                error: err.message,
+                code: "SEMANTIC_SEARCH_QUOTA_EXCEEDED",
+                resourceType: err.resourceType,
+                available: err.available,
+              },
+              { status: 429 }
+            );
+          }
+          throw err;
+        }
+      }
+
       let rawVectorHits: RawVectorHit[] = [];
       try {
         rawVectorHits = await executeVectorSearch({
@@ -196,7 +243,19 @@ export async function GET(req: Request) {
           topicId,
           limit: candidateLimit,
         });
+        if (semanticReservationId) {
+          await finalizeReservation({
+            reservationId: semanticReservationId,
+            actualQuantity: 1,
+          }).catch(() => undefined);
+        }
       } catch (err) {
+        if (semanticReservationId) {
+          await releaseReservation({
+            reservationId: semanticReservationId,
+            reason: "Semantic vector search failed",
+          }).catch(() => undefined);
+        }
         console.warn("[search/route] Semantic vector retrieval failed, returning empty:", err);
         rawVectorHits = [];
       }
@@ -247,6 +306,28 @@ export async function GET(req: Request) {
         (t) => t === "material" || t === "note"
       ) as ("material" | "note")[];
 
+      let hybridSemanticResId: string | null = null;
+      let allowVectorInHybrid = vectorTypes.length > 0;
+      if (allowVectorInHybrid && canEnforceSemanticQuota) {
+        try {
+          const res = await reserveQuota({
+            userId: user.id,
+            resourceType: "SEMANTIC_SEARCH",
+            quantity: 1,
+            operationId: `hybrid-search:${user.id}:${nanoid(12)}`,
+            ttlMs: 60 * 1000,
+          });
+          hybridSemanticResId = res.id;
+        } catch (err) {
+          if (err instanceof EntitlementQuotaExceededError) {
+            allowVectorInHybrid = false;
+            semanticLimited = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+
       const [lexResult, vecResult] = await Promise.allSettled([
         executeLexicalSearch({
           query: q,
@@ -258,7 +339,7 @@ export async function GET(req: Request) {
           topicId,
           limit: candidateLimit,
         }),
-        vectorTypes.length > 0
+        allowVectorInHybrid
           ? executeVectorSearch({
               query: q,
               scope,
@@ -271,6 +352,20 @@ export async function GET(req: Request) {
             })
           : Promise.resolve([]),
       ]);
+
+      if (hybridSemanticResId) {
+        if (vecResult.status === "fulfilled") {
+          await finalizeReservation({
+            reservationId: hybridSemanticResId,
+            actualQuantity: 1,
+          }).catch(() => undefined);
+        } else {
+          await releaseReservation({
+            reservationId: hybridSemanticResId,
+            reason: "Hybrid vector search failed",
+          }).catch(() => undefined);
+        }
+      }
 
       if (lexResult.status === "rejected") {
         throw lexResult.reason;
@@ -330,6 +425,7 @@ export async function GET(req: Request) {
       offset,
       hits,
       counts,
+      ...(semanticLimited ? { semanticLimited: true } : {}),
     });
   } catch (error) {
     logServerError({ route: "search/unified" }, error);

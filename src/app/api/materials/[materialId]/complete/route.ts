@@ -8,26 +8,31 @@ import { LocalStorageService } from "@/lib/services/storage-local";
 import { S3StorageService } from "@/lib/services/storage-s3";
 import { getStorageUsage } from "@/lib/storage-usage";
 import { extractMetadata } from "@/lib/metadata-extraction";
+import { validateUploadedBytesSignature } from "@/lib/file-signature";
 import { queueDocumentExtractionIfNeeded } from "@/lib/document-extraction";
 import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN, jsonError, logServerError } from "@/lib/api-response";
 import { ActivityAction, createActivityLog } from "@/lib/activity";
-import { getPlanLimits, type PlanLimits } from "@/lib/plans";
+import {
+  getPlanLimits,
+  resolveEffectivePlanTier as resolveSharedEffectivePlanTier,
+  type PlanLimits,
+} from "@/lib/plans";
+import { attachServerTiming, createPhaseTimer } from "@/lib/observability/perf";
+import { finalizeReservation, releaseReservation } from "@/lib/billing/entitlements";
 
 function resolveEffectivePlanTier(
-  subscription: { plan?: PlanTier | string | null; status?: string | null } | null | undefined
+  subscription:
+    | {
+        plan?: PlanTier | string | null;
+        status?: string | null;
+        cancelAtPeriodEnd?: boolean | null;
+        currentPeriodEnd?: Date | string | null;
+        graceUntil?: Date | string | null;
+      }
+    | null
+    | undefined
 ): PlanTier {
-  if (!subscription || subscription.status === "CANCELLED") return "FREE";
-  const plan = subscription.plan;
-  if (
-    plan === "FREE" ||
-    plan === "STUDENT" ||
-    plan === "PRO" ||
-    plan === "TEAM" ||
-    plan === "INSTITUTION"
-  ) {
-    return plan;
-  }
-  return "FREE";
+  return resolveSharedEffectivePlanTier(subscription);
 }
 
 async function verifyMaterialAndScopeActiveInClient(
@@ -53,17 +58,6 @@ async function verifyMaterialAndScopeActiveInClient(
       if (!rows[0] || rows[0].deletedAt !== null) {
         return { ok: false, status: 404, message: "Not found" };
       }
-    } else if (typeof raw.group?.findFirst === "function") {
-      const activeGroup = await raw.group.findFirst({
-        where: { id: material.groupId, deletedAt: null },
-        select: { id: true, deletedAt: true },
-      });
-      if (!activeGroup || activeGroup.deletedAt != null) {
-        return { ok: false, status: 404, message: "Not found" };
-      }
-    }
-
-    if (typeof raw.$queryRaw === "function") {
       const member = await lockGroupMemberForShare(
         raw as unknown as Prisma.TransactionClient,
         material.groupId,
@@ -72,47 +66,50 @@ async function verifyMaterialAndScopeActiveInClient(
       if (!member) {
         return { ok: false, status: 403, message: "Forbidden" };
       }
-    } else if (typeof raw.groupMember?.findFirst === "function") {
-      const member = await raw.groupMember.findFirst({
-        where: { groupId: material.groupId, userId, group: { deletedAt: null } },
-        select: { id: true },
-      });
+    } else {
+      const [activeGroup, member] = await Promise.all([
+        typeof raw.group?.findFirst === "function"
+          ? raw.group.findFirst({
+              where: { id: material.groupId, deletedAt: null },
+              select: { id: true, deletedAt: true },
+            })
+          : Promise.resolve({ id: material.groupId, deletedAt: null }),
+        typeof raw.groupMember?.findFirst === "function"
+          ? raw.groupMember.findFirst({
+              where: { groupId: material.groupId, userId, group: { deletedAt: null } },
+              select: { id: true },
+            })
+          : Promise.resolve({ id: "assumed" }),
+      ]);
+      if (!activeGroup || activeGroup.deletedAt != null) {
+        return { ok: false, status: 404, message: "Not found" };
+      }
       if (!member) {
         return { ok: false, status: 403, message: "Forbidden" };
       }
     }
   }
 
-  if (material.topicId && typeof raw.topic?.findFirst === "function") {
-    const activeTopic = await raw.topic.findFirst({
-      where: { id: material.topicId, deletedAt: null },
-      select: { id: true },
-    });
-    if (!activeTopic) return { ok: false, status: 404, message: "Not found" };
-  }
-  if (material.chapterId && typeof raw.chapter?.findFirst === "function") {
-    const activeChapter = await raw.chapter.findFirst({
-      where: { id: material.chapterId, deletedAt: null },
-      select: { id: true },
-    });
-    if (!activeChapter) return { ok: false, status: 404, message: "Not found" };
-  }
-  if (material.subjectId && typeof raw.subject?.findFirst === "function") {
-    const activeSubject = await raw.subject.findFirst({
-      where: { id: material.subjectId, deletedAt: null },
-      select: { id: true },
-    });
-    if (!activeSubject) return { ok: false, status: 404, message: "Not found" };
-  }
+  const [activeTopic, activeChapter, activeSubject, currentMaterial] = await Promise.all([
+    material.topicId && typeof raw.topic?.findFirst === "function"
+      ? raw.topic.findFirst({ where: { id: material.topicId, deletedAt: null }, select: { id: true } })
+      : Promise.resolve(undefined),
+    material.chapterId && typeof raw.chapter?.findFirst === "function"
+      ? raw.chapter.findFirst({ where: { id: material.chapterId, deletedAt: null }, select: { id: true } })
+      : Promise.resolve(undefined),
+    material.subjectId && typeof raw.subject?.findFirst === "function"
+      ? raw.subject.findFirst({ where: { id: material.subjectId, deletedAt: null }, select: { id: true } })
+      : Promise.resolve(undefined),
+    typeof raw.material?.findUnique === "function"
+      ? raw.material.findUnique({ where: { id: material.id }, select: { deletedAt: true } })
+      : Promise.resolve(undefined),
+  ]);
 
-  if (typeof raw.material?.findUnique === "function") {
-    const current = await raw.material.findUnique({
-      where: { id: material.id },
-      select: { deletedAt: true },
-    });
-    if (!current || current.deletedAt != null) {
-      return { ok: false, status: 404, message: "Not found" };
-    }
+  if (material.topicId && activeTopic === null) return { ok: false, status: 404, message: "Not found" };
+  if (material.chapterId && activeChapter === null) return { ok: false, status: 404, message: "Not found" };
+  if (material.subjectId && activeSubject === null) return { ok: false, status: 404, message: "Not found" };
+  if (currentMaterial !== undefined && (!currentMaterial || currentMaterial.deletedAt != null)) {
+    return { ok: false, status: 404, message: "Not found" };
   }
 
   return { ok: true };
@@ -181,7 +178,10 @@ async function settleUploadAtomicallyWithQuota(
       typeof rawTx.material?.aggregate === "function"
     ) {
       const [subscription, aggregate] = await Promise.all([
-        rawTx.subscription.findUnique({ where: { userId } }),
+        rawTx.subscription.findUnique({
+          where: { userId },
+          select: { plan: true, status: true, cancelAtPeriodEnd: true, currentPeriodEnd: true, graceUntil: true },
+        }),
         rawTx.material.aggregate({
           where: {
             ownerId: userId,
@@ -254,10 +254,26 @@ async function settleUpload(
 }
 
 export async function POST(_req: Request, { params }: { params: { materialId: string } }) {
-  const user = await getSessionUser();
+  const perf = createPhaseTimer("materials.complete");
+  const user = await perf.measure("auth", () => getSessionUser());
   if (!user) return UNAUTHORIZED();
 
-  const material = await db.material.findUnique({ where: { id: params.materialId } });
+  const requestBody = await _req.json().catch(() => null);
+  const rawDuration =
+    requestBody && typeof requestBody === "object"
+      ? (requestBody as { durationSeconds?: unknown }).durationSeconds
+      : undefined;
+  const clientDurationSeconds =
+    typeof rawDuration === "number" &&
+    Number.isFinite(rawDuration) &&
+    rawDuration >= 0 &&
+    rawDuration <= 24 * 60 * 60
+      ? Math.round(rawDuration)
+      : undefined;
+
+  const material = await perf.measure("material_lookup", () =>
+    db.material.findUnique({ where: { id: params.materialId } })
+  );
 
   if (!material) return NOT_FOUND();
   if (material.ownerId !== user.id) return FORBIDDEN();
@@ -268,33 +284,42 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
       await db.material
         .updateMany({ where: { id: material.id, status: "UPLOADING" }, data: { status: "FAILED" } })
         .catch(() => undefined);
+      await releaseReservation({
+        operationId: `material-upload:${material.id}`,
+        reason: "Material deleted during upload completion",
+      }).catch(() => undefined);
     }
     if (material.storageKey) {
-      await deleteStorageObjectSafely(material.storageKey, {
-        route: "materials/[materialId]/complete",
-        op: "cleanup-deleted-material-upload",
-        materialId: material.id,
-        userId: user.id,
-      });
+      await perf.measure("orphan_cleanup", () =>
+        deleteStorageObjectSafely(material.storageKey!, {
+          route: "materials/[materialId]/complete",
+          op: "cleanup-deleted-material-upload",
+          materialId: material.id,
+          userId: user.id,
+        })
+      );
     }
+    perf.emit({ status: 404, outcome: "deleted" });
     return NOT_FOUND();
   }
   if (material.status !== "UPLOADING") {
     // Already completed — return success idempotently rather than erroring,
     // since a flaky network can cause the client to retry this call.
-    return NextResponse.json({ material });
+    perf.emit({ status: 200, outcome: "idempotent", materialType: material.type });
+    return attachServerTiming(NextResponse.json({ material }), perf);
   }
   if (!material.storageKey) return jsonError("No upload was started for this material.", 409);
 
   const storage = getStorageService();
 
   // The local backend already has the bytes on disk (written by
-  // /api/storage/upload), so extraction runs synchronously and for real.
+  // /api/storage/upload). Synchronous inspection runs only for media/images;
+  // PDF pageCount is persisted authoritatively by DOCUMENT_EXTRACTION.
   if (storage instanceof LocalStorageService) {
     try {
       const [stats, usageResult] = await Promise.all([
-        storage.readFileStats(material.storageKey),
-        getStorageUsage(user.id),
+        perf.measure("local_stat", () => storage.readFileStats(material.storageKey!)),
+        perf.measure("quota_precheck", () => getStorageUsage(user.id)),
       ]);
 
       const localRejection =
@@ -313,6 +338,10 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
 
       if (localRejection) {
         await settleUpload(material.id, { status: "FAILED" });
+        await releaseReservation({
+          operationId: `material-upload:${material.id}`,
+          reason: localRejection.message,
+        }).catch(() => undefined);
         await deleteStorageObjectSafely(material.storageKey, {
           route: "materials/[materialId]/complete",
           op: "cleanup-local-rejected-upload",
@@ -320,28 +349,84 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
           userId: user.id,
           storageService: storage,
         });
+        perf.emit({ status: localRejection.status, outcome: "rejected_local", materialType: material.type });
         return jsonError(localRejection.message, localRejection.status);
       }
 
-      const buffer = await storage.readFile(material.storageKey);
-      const metadata = await extractMetadata(material.type, buffer);
+      const shouldInspectLocalMetadata =
+        material.type === "AUDIO" || material.type === "VIDEO" || material.type === "IMAGE";
+      let metadata: Awaited<ReturnType<typeof extractMetadata>> = {};
+      if (shouldInspectLocalMetadata) {
+        metadata = await perf.measure("metadata_parse", async () => {
+          const buffer = await storage.readFile(material.storageKey!);
+          if (Buffer.isBuffer(buffer) && buffer.byteLength > 0 && material.mimeType) {
+            const sig = await validateUploadedBytesSignature({
+              buffer,
+              mimeType: material.mimeType,
+              filename: material.originalFilename,
+              isFullBuffer: true,
+            });
+            if (!sig.valid) {
+              throw new Error(sig.userMessage ?? "Uploaded file contents do not match the declared file type.");
+            }
+          }
+          return extractMetadata(material.type, buffer);
+        });
+      } else if (typeof storage.readFile === "function" && material.mimeType) {
+        const headerSlice = await storage.readFile(material.storageKey!, { start: 0, end: 8191 }).catch(() => null);
+        if (Buffer.isBuffer(headerSlice) && headerSlice.byteLength > 0) {
+          const sig = await validateUploadedBytesSignature({
+            buffer: headerSlice,
+            mimeType: material.mimeType,
+            filename: material.originalFilename,
+            isFullBuffer: false,
+          });
+          if (!sig.valid) {
+            await settleUpload(material.id, { status: "FAILED" });
+            await releaseReservation({
+              operationId: `material-upload:${material.id}`,
+              reason: "Uploaded file signature mismatch (local)",
+            }).catch(() => undefined);
+            await deleteStorageObjectSafely(material.storageKey, {
+              route: "materials/[materialId]/complete",
+              op: "cleanup-local-signature-mismatch",
+              materialId: material.id,
+              userId: user.id,
+              storageService: storage,
+            });
+            return jsonError(sig.userMessage ?? "Uploaded file contents do not match the declared format.", 415, {
+              code: "FILE_SIGNATURE_MISMATCH",
+            });
+          }
+        }
+      }
 
-      const outcome = await settleUploadAtomicallyWithQuota(
-        user.id,
-        material,
-        stats.size,
-        {
-          status: "READY",
-          sizeBytes: stats.size,
-          durationSeconds: metadata.durationSeconds ?? null,
-          metadata: metadata.extractionError
-            ? { extractionError: metadata.extractionError }
-            : { pageCount: metadata.pageCount, width: metadata.width, height: metadata.height },
-        },
-        usageResult.remainingBytes
+      const outcome = await perf.measure("tx_settle", () =>
+        settleUploadAtomicallyWithQuota(
+          user.id,
+          material,
+          stats.size,
+          {
+            status: "READY",
+            sizeBytes: stats.size,
+            durationSeconds: metadata.durationSeconds ?? clientDurationSeconds ?? null,
+            ...(metadata.extractionError
+              ? { metadata: { extractionError: metadata.extractionError } }
+              : metadata.pageCount !== undefined ||
+                  metadata.width !== undefined ||
+                  metadata.height !== undefined
+                ? { metadata: { pageCount: metadata.pageCount, width: metadata.width, height: metadata.height } }
+                : {}),
+          },
+          usageResult.remainingBytes
+        )
       );
 
       if (outcome.rejected) {
+        await releaseReservation({
+          operationId: `material-upload:${material.id}`,
+          reason: outcome.message,
+        }).catch(() => undefined);
         await deleteStorageObjectSafely(material.storageKey, {
           route: "materials/[materialId]/complete",
           op: "cleanup-local-aborted-upload",
@@ -349,6 +434,7 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
           userId: user.id,
           storageService: storage,
         });
+        perf.emit({ status: outcome.status, outcome: "tx_rejected_local", materialType: material.type });
         if (outcome.status === 404) return NOT_FOUND();
         if (outcome.status === 403) return FORBIDDEN();
         return jsonError(outcome.message, outcome.status);
@@ -356,12 +442,27 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
 
       const { material: updated, won } = outcome;
       if (won) {
-        await logMaterialAddedIfGroup(updated, user.id);
+        await finalizeReservation({
+          operationId: `material-upload:${material.id}`,
+          actualQuantity: 1,
+        }).catch(() => undefined);
+        await perf.measure("activity_log", () => logMaterialAddedIfGroup(updated, user.id));
         void queueDocumentExtractionIfNeeded(updated, user.id);
       }
-      return NextResponse.json({ material: updated });
+      perf.emit({
+        status: 200,
+        backend: "local",
+        materialType: updated.type,
+        sizeBytes: stats.size,
+        won,
+      });
+      return attachServerTiming(NextResponse.json({ material: updated }), perf);
     } catch {
       const { material: updated } = await settleUpload(material.id, { status: "FAILED" });
+      await releaseReservation({
+        operationId: `material-upload:${material.id}`,
+        reason: "Local upload completion failed",
+      }).catch(() => undefined);
       await deleteStorageObjectSafely(material.storageKey, {
         route: "materials/[materialId]/complete",
         op: "cleanup-local-failed-upload",
@@ -369,6 +470,7 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
         userId: user.id,
         storageService: storage,
       });
+      perf.emit({ status: 422, backend: "local", outcome: "error", materialType: material.type });
       return NextResponse.json({ material: updated }, { status: 422 });
     }
   }
@@ -381,20 +483,22 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
 
     try {
       const [headResult, usageResult] = await Promise.all([
-        storage.headObject(material.storageKey),
-        getStorageUsage(user.id)
+        perf.measure("r2_head", () => storage.headObject(material.storageKey!)),
+        perf.measure("quota_precheck", () => getStorageUsage(user.id)),
       ]);
       head = headResult;
       plan = usageResult.plan;
       remainingBytes = usageResult.remainingBytes;
     } catch (err) {
       logServerError({ route: "materials/[id]/complete", op: "head-object", userId: user.id }, err);
+      perf.emit({ status: 503, backend: "s3", outcome: "head_unavailable", materialType: material.type });
       return jsonError("We couldn't verify your upload right now. Please try again in a moment.", 503, {
         code: "UPLOAD_VERIFY_UNAVAILABLE",
       });
     }
 
     if (!head) {
+      perf.emit({ status: 409, backend: "s3", outcome: "not_found", materialType: material.type });
       return jsonError("We couldn't find the uploaded file. Please upload it again.", 409, {
         code: "UPLOAD_NOT_FOUND",
       });
@@ -414,6 +518,10 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
 
     if (rejection) {
       await settleUpload(material.id, { status: "FAILED" });
+      await releaseReservation({
+        operationId: `material-upload:${material.id}`,
+        reason: rejection.message,
+      }).catch(() => undefined);
       await deleteStorageObjectSafely(material.storageKey, {
         route: "materials/[materialId]/complete",
         op: "cleanup-s3-rejected-upload",
@@ -421,18 +529,110 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
         userId: user.id,
         storageService: storage,
       });
+      perf.emit({ status: rejection.status, backend: "s3", outcome: "rejected", materialType: material.type });
       return jsonError(rejection.message, rejection.status);
     }
 
-    const outcome = await settleUploadAtomicallyWithQuota(
-      user.id,
-      material,
-      head.sizeBytes,
-      { status: "READY", sizeBytes: head.sizeBytes },
-      remainingBytes
+    // Header magic-byte validation for direct presigned S3 uploads (reads <= 8 KB range).
+    if (
+      typeof (storage as { getObjectRange?: unknown }).getObjectRange === "function" &&
+      material.mimeType
+    ) {
+      try {
+        const headerSlice = await perf.measure("r2_header_check", () =>
+          storage.getObjectRange(material.storageKey!, { start: 0, end: 8191 })
+        );
+        if (Buffer.isBuffer(headerSlice) && headerSlice.byteLength > 0) {
+          const sig = await validateUploadedBytesSignature({
+            buffer: headerSlice,
+            mimeType: material.mimeType,
+            filename: material.originalFilename,
+            isFullBuffer: false,
+          });
+          if (!sig.valid) {
+            await settleUpload(material.id, { status: "FAILED" });
+            await releaseReservation({
+              operationId: `material-upload:${material.id}`,
+              reason: "Uploaded file signature mismatch (S3)",
+            }).catch(() => undefined);
+            await deleteStorageObjectSafely(material.storageKey, {
+              route: "materials/[materialId]/complete",
+              op: "cleanup-s3-signature-mismatch",
+              materialId: material.id,
+              userId: user.id,
+              storageService: storage,
+            });
+            perf.emit({ status: 415, backend: "s3", outcome: "signature_mismatch", materialType: material.type });
+            return jsonError(sig.userMessage ?? "Uploaded file contents do not match the declared format.", 415, {
+              code: "FILE_SIGNATURE_MISMATCH",
+            });
+          }
+        }
+      } catch {
+        // Non-fatal if storage range read isn't supported; extraction validates full buffer later.
+      }
+    }
+
+    // Never download/parse PDFs synchronously here: DOCUMENT_EXTRACTION
+    // performs authoritative pdfjs-dist extraction and persists `pageCount`
+    // once in the background worker without duplicating full-object transfers.
+    let s3DurationSeconds: number | undefined = clientDurationSeconds;
+    let s3Metadata: Prisma.InputJsonValue | undefined = undefined;
+    if (
+      typeof (storage as { getObjectBuffer?: unknown }).getObjectBuffer === "function" &&
+      head.sizeBytes <= 25 * 1024 * 1024 &&
+      (material.type === "AUDIO" ||
+        material.type === "VIDEO" ||
+        material.type === "IMAGE")
+    ) {
+      try {
+        const buffer = await perf.measure("r2_get", () =>
+          storage.getObjectBuffer(material.storageKey!)
+        );
+        const extracted = await perf.measure("metadata_parse", () =>
+          extractMetadata(material.type, buffer)
+        );
+        if (typeof extracted.durationSeconds === "number" && Number.isFinite(extracted.durationSeconds)) {
+          s3DurationSeconds = extracted.durationSeconds;
+        }
+        if (extracted.extractionError) {
+          s3Metadata = { extractionError: extracted.extractionError };
+        } else if (
+          extracted.pageCount !== undefined ||
+          extracted.width !== undefined ||
+          extracted.height !== undefined
+        ) {
+          s3Metadata = {
+            pageCount: extracted.pageCount,
+            width: extracted.width,
+            height: extracted.height,
+          };
+        }
+      } catch {
+        // Best-effort metadata inspection for S3 uploads; upload size is already verified by headObject.
+      }
+    }
+
+    const outcome = await perf.measure("tx_settle", () =>
+      settleUploadAtomicallyWithQuota(
+        user.id,
+        material,
+        head.sizeBytes,
+        {
+          status: "READY",
+          sizeBytes: head.sizeBytes,
+          ...(s3DurationSeconds !== undefined ? { durationSeconds: s3DurationSeconds } : {}),
+          ...(s3Metadata !== undefined ? { metadata: s3Metadata } : {}),
+        },
+        remainingBytes
+      )
     );
 
     if (outcome.rejected) {
+      await releaseReservation({
+        operationId: `material-upload:${material.id}`,
+        reason: outcome.message,
+      }).catch(() => undefined);
       await deleteStorageObjectSafely(material.storageKey, {
         route: "materials/[materialId]/complete",
         op: "cleanup-s3-aborted-upload",
@@ -440,6 +640,7 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
         userId: user.id,
         storageService: storage,
       });
+      perf.emit({ status: outcome.status, backend: "s3", outcome: "tx_rejected", materialType: material.type });
       if (outcome.status === 404) return NOT_FOUND();
       if (outcome.status === 403) return FORBIDDEN();
       return jsonError(outcome.message, outcome.status);
@@ -448,11 +649,22 @@ export async function POST(_req: Request, { params }: { params: { materialId: st
     const { material: updated, won } = outcome;
 
     if (won) {
-      await logMaterialAddedIfGroup(updated, user.id);
+      await finalizeReservation({
+        operationId: `material-upload:${material.id}`,
+        actualQuantity: 1,
+      }).catch(() => undefined);
+      await perf.measure("activity_log", () => logMaterialAddedIfGroup(updated, user.id));
       void queueDocumentExtractionIfNeeded(updated, user.id);
     }
 
-    return NextResponse.json({ material: updated });
+    perf.emit({
+      status: 200,
+      backend: "s3",
+      materialType: updated.type,
+      sizeBytes: head.sizeBytes,
+      won,
+    });
+    return attachServerTiming(NextResponse.json({ material: updated }), perf);
   }
 
   return jsonError("Storage backend is not recognized.", 500);

@@ -56,7 +56,7 @@ export default async function SubjectDetailPage({ params }: { params: { subjectI
       <Topbar actions={chapters.length > 0 ? <CreateChapterDialog subjectId={subject.id} /> : null}>
         <Breadcrumbs trail={[breadcrumbRoot, { label: subject.name }]} />
       </Topbar>
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
         <div className="mx-auto max-w-4xl">
           <SubjectTabs subject={subject} canManage={canManage} chapters={chapters} materials={materials} />
         </div>

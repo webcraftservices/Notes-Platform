@@ -1,12 +1,13 @@
 import { requireUser, requireTopic } from "@/lib/access";
 import { db } from "@/lib/db";
 import { MATERIAL_LIST_SELECT } from "@/lib/material-list-select";
-import { getPlanLimits } from "@/lib/plans";
+import { getPlanLimits, getUserSubscriptionPlan } from "@/lib/plans";
 import { Topbar } from "@/components/shell/topbar";
 import { Breadcrumbs } from "@/components/shell/breadcrumbs";
 import { TopicActionsMenu } from "@/components/topics/topic-actions-menu";
 import { TopicTabs } from "@/components/topics/topic-tabs";
 import type { TranscribableMaterial } from "@/components/topics/topic-transcripts-panel";
+import { isSpreadsheetMimeType } from "@/lib/mime";
 import { buildNoteEligibleMaterials } from "@/lib/note-eligible-material";
 
 export default async function TopicDetailPage({
@@ -29,9 +30,8 @@ export default async function TopicDetailPage({
     // so the Tutor entry point's visibility is decided server-side from
     // the same PlanLimits.advancedFeatures.aiTutor flag the API routes
     // themselves enforce (lib/ai-quota.ts's assertAiTutorEntitlement) —
-    // same "getPlanLimits(subscription?.plan ?? 'FREE')" pattern already
-    // used in (app)/layout.tsx and (app)/settings/page.tsx.
-    db.subscription.findUnique({ where: { userId: user.id } }),
+    // using resilient getUserSubscriptionPlan helper.
+    getUserSubscriptionPlan(user.id),
   ]);
 
   const aiTutorEnabled = getPlanLimits(subscription?.plan ?? "FREE").advancedFeatures.aiTutor;
@@ -40,7 +40,14 @@ export default async function TopicDetailPage({
   const materialIds = audioVideoMaterials.map((m) => m.id);
 
   const documentMaterials = materials.filter(
-    (m) => m.type === "PDF" || m.type === "DOCX" || m.type === "PPTX" || m.type === "GOOGLE_DOC"
+    (m) =>
+      m.type === "PDF" ||
+      m.type === "DOCX" ||
+      m.type === "PPTX" ||
+      m.type === "GOOGLE_DOC" ||
+      m.type === "TEXT" ||
+      m.type === "IMAGE" ||
+      (m.type === "OTHER" && isSpreadsheetMimeType(m.mimeType))
   );
   const documentIds = documentMaterials.map((m) => m.id);
 
@@ -127,7 +134,7 @@ export default async function TopicDetailPage({
           ]}
         />
       </Topbar>
-      <main className="flex-1 overflow-y-auto px-6 py-8">
+      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6 sm:py-8">
         <div className="mx-auto max-w-4xl">
           <TopicTabs
             topicId={topic.id}

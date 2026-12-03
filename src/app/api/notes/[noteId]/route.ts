@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { hasNoteExternalRefColumn, NOTE_BASE_SELECT } from "@/lib/schema-compat";
 import {
   getSessionUser,
   getAccessibleNote,
@@ -15,7 +16,8 @@ async function verifyActiveNoteHierarchyWithinTx(
   tx: unknown,
   noteId: string,
   userId: string,
-  fallbackGroupId?: string | null
+  fallbackGroupId?: string | null,
+  includeExternalRef = true
 ): Promise<boolean> {
   const txAny = tx as {
     $queryRaw?: unknown;
@@ -49,10 +51,20 @@ async function verifyActiveNoteHierarchyWithinTx(
   }
 
   if (typeof txAny.note?.findUnique === "function") {
-    const fresh = await txAny.note.findUnique({
-      where: { id: noteId },
-      include: { topic: { include: { chapter: { include: { subject: true } } } } },
-    });
+    const fresh = includeExternalRef
+      ? await txAny.note.findUnique({
+          where: { id: noteId },
+          include: { topic: { include: { chapter: { include: { subject: true } } } } },
+        })
+      : await txAny.note.findUnique({
+          where: { id: noteId },
+          select: {
+            id: true,
+            deletedAt: true,
+            authorId: true,
+            topic: { include: { chapter: { include: { subject: true } } } },
+          },
+        });
     if (
       !fresh ||
       fresh.deletedAt != null ||
@@ -88,6 +100,7 @@ export async function PATCH(req: Request, { params }: { params: { noteId: string
     const existing = await getAccessibleNote(params.noteId, user.id);
     if (!existing) return NOT_FOUND();
 
+    const includeExternalRef = await hasNoteExternalRefColumn();
     const fallbackGroupId = existing.topic?.chapter?.subject?.groupId ?? null;
     const dbAny = db as unknown as {
       $transaction?: <T>(fn: (tx: typeof db) => Promise<T>) => Promise<T>;
@@ -98,7 +111,8 @@ export async function PATCH(req: Request, { params }: { params: { noteId: string
         client,
         existing.id,
         user.id,
-        fallbackGroupId
+        fallbackGroupId,
+        includeExternalRef
       );
       if (!stillActive) return null;
 
@@ -118,6 +132,7 @@ export async function PATCH(req: Request, { params }: { params: { noteId: string
           ...parsed.data,
           plainText,
         },
+        ...(includeExternalRef ? {} : { select: NOTE_BASE_SELECT }),
       });
 
       return { note, plainText };
@@ -147,6 +162,7 @@ export async function DELETE(_req: Request, { params }: { params: { noteId: stri
     const existing = await getAccessibleNote(params.noteId, user.id);
     if (!existing) return NOT_FOUND();
 
+    const includeExternalRef = await hasNoteExternalRefColumn();
     const fallbackGroupId = existing.topic?.chapter?.subject?.groupId ?? null;
     const dbAny = db as unknown as {
       $transaction?: <T>(fn: (tx: typeof db) => Promise<T>) => Promise<T>;
@@ -158,7 +174,8 @@ export async function DELETE(_req: Request, { params }: { params: { noteId: stri
         client,
         existing.id,
         user.id,
-        fallbackGroupId
+        fallbackGroupId,
+        includeExternalRef
       );
       if (!stillActive) return false;
 
@@ -173,6 +190,7 @@ export async function DELETE(_req: Request, { params }: { params: { noteId: stri
       await client.note.update({
         where: { id: existing.id },
         data: { deletedAt: new Date() },
+        ...(includeExternalRef ? {} : { select: { id: true } }),
       });
 
       if (typeof clientAny.noteChunk?.deleteMany === "function") {

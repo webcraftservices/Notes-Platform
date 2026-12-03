@@ -30,7 +30,7 @@ export function SubjectCard({
   return (
     <div className="card group relative p-5 transition-shadow hover:shadow-panel">
       {canManage && (
-        <div className="absolute right-3 top-3 opacity-0 transition-opacity group-hover:opacity-100">
+        <div className="absolute right-3 top-3 opacity-90 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
           <SubjectActionsMenu subject={subject} />
         </div>
       )}

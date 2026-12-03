@@ -47,7 +47,6 @@ export function GroupActionsMenu({
     }
     toast.success("Group deleted");
     router.push("/groups");
-    router.refresh();
   }
 
   async function handleLeaveGroup() {
@@ -61,7 +60,6 @@ export function GroupActionsMenu({
     }
     toast.success(`You left ${groupName}`);
     router.push("/groups");
-    router.refresh();
   }
 
   return (
