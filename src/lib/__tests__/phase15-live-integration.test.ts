@@ -152,6 +152,7 @@ describe.skipIf(!runLivePostgres)(
           attempts: 0,
           maxAttempts: 3,
           createdAt: oldTimestamp,
+          updatedAt: oldTimestamp,
         },
       });
 
