@@ -243,4 +243,99 @@ describe("Stage B — Fail-Closed Production Configuration Validation", () => {
     expect(danglingKvMap.ok).toBe(false);
     expect(danglingKvMap.errors.some((e) => e.includes("AZURE_KEY_VAULT_SECRET_MAP"))).toBe(true);
   });
+
+  it("enforces direct non-pooler and same-target invariants for migrator without requiring DIRECT_URL on web/worker runtimes", () => {
+    const pooledUrl =
+      "postgresql://zenote_user:superSecretPass123@ep-crimson-shadow-azxdifls-pooler.c-3.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&pgbouncer=true";
+    const matchingDirectUrl =
+      "postgresql://zenote_user:superSecretPass123@ep-crimson-shadow-azxdifls.c-3.ap-southeast-1.aws.neon.tech/neondb?sslmode=require";
+    const wrongDbDirectUrl =
+      "postgresql://zenote_user:superSecretPass123@ep-crimson-shadow-azxdifls.c-3.ap-southeast-1.aws.neon.tech/otherdb?sslmode=require";
+
+    // Runtime web stays valid with pooled DATABASE_URL and no DIRECT_URL
+    const webWithoutDirect = validateRuntimeConfiguration({
+      role: "web",
+      strict: true,
+      env: {
+        NODE_ENV: "production",
+        DATABASE_URL: pooledUrl,
+        NEXTAUTH_SECRET: "a94f3c8e21b04e679928d3a4b5c6e7f8901234567890abcd",
+        NEXTAUTH_URL: "https://zenote.app",
+        BULLMQ_DEDICATED_WORKER: "true",
+        BULLMQ_EMBEDDED_WORKER: "false",
+        BULLMQ_EMBEDDED_MAINTENANCE: "false",
+        UPSTASH_REDIS_REST_URL: "https://example-upstash.upstash.io",
+        UPSTASH_REDIS_REST_TOKEN: "upstash-token-xyz",
+        STORAGE_PROVIDER: "s3",
+        STORAGE_ENDPOINT: "https://r2-account.r2.cloudflarestorage.com",
+        STORAGE_BUCKET: "zenote-prod",
+        STORAGE_ACCESS_KEY_ID: "r2-key-id",
+        STORAGE_SECRET_ACCESS_KEY: "r2-secret",
+      },
+    });
+    expect(webWithoutDirect.ok).toBe(true);
+
+    // Migrator rejects pooled DATABASE_URL when DIRECT_URL is absent
+    const migratorPooledOnly = validateRuntimeConfiguration({
+      role: "migrator",
+      strict: true,
+      env: {
+        NODE_ENV: "production",
+        DATABASE_URL: pooledUrl,
+      },
+    });
+    expect(migratorPooledOnly.ok).toBe(false);
+    expect(migratorPooledOnly.errors.some((e) => e.includes("DIRECT_URL"))).toBe(true);
+    expect(JSON.stringify(migratorPooledOnly)).not.toContain("superSecretPass123");
+    expect(JSON.stringify(migratorPooledOnly)).not.toContain("ep-crimson-shadow-azxdifls");
+
+    // Migrator rejects pooled DIRECT_URL
+    const migratorPooledDirect = validateRuntimeConfiguration({
+      role: "migrator",
+      strict: true,
+      env: {
+        NODE_ENV: "production",
+        DATABASE_URL: pooledUrl,
+        DIRECT_URL: pooledUrl,
+      },
+    });
+    expect(migratorPooledDirect.ok).toBe(false);
+    expect(migratorPooledDirect.errors.some((e) => e.includes("direct non-pooled"))).toBe(true);
+
+    // Migrator rejects mismatched DIRECT_URL target
+    const migratorMismatch = validateRuntimeConfiguration({
+      role: "migrator",
+      strict: true,
+      env: {
+        NODE_ENV: "production",
+        DATABASE_URL: pooledUrl,
+        DIRECT_URL: wrongDbDirectUrl,
+      },
+    });
+    expect(migratorMismatch.ok).toBe(false);
+    expect(migratorMismatch.errors.some((e) => e.includes("same host/database target"))).toBe(true);
+
+    // Migrator passes when matching direct Neon DIRECT_URL is provided alongside pooled DATABASE_URL
+    const migratorValidDirect = validateRuntimeConfiguration({
+      role: "migrator",
+      strict: true,
+      env: {
+        NODE_ENV: "production",
+        DATABASE_URL: pooledUrl,
+        DIRECT_URL: matchingDirectUrl,
+      },
+    });
+    expect(migratorValidDirect.ok).toBe(true);
+
+    // Migrator passes when DATABASE_URL itself is direct non-pooled (legacy ACA key-vault compatibility)
+    const migratorDirectDbUrl = validateRuntimeConfiguration({
+      role: "migrator",
+      strict: true,
+      env: {
+        NODE_ENV: "production",
+        DATABASE_URL: matchingDirectUrl,
+      },
+    });
+    expect(migratorDirectDbUrl.ok).toBe(true);
+  });
 });

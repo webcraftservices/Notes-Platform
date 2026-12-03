@@ -4,6 +4,18 @@ import { getSessionUser } from "@/lib/access";
 import { jsonError, UNAUTHORIZED, zodError } from "@/lib/api-response";
 import { rateLimit } from "@/lib/rate-limit";
 import {
+  BillingBusinessRuleError,
+  createCheckoutSession,
+} from "@/lib/billing/service";
+import {
+  BillingGatewayApiError,
+  BillingGatewayNotConfiguredError,
+} from "@/lib/billing/gateway";
+import {
+  assertCostProtectionClear,
+  EmergencyControlActiveError,
+} from "@/lib/billing/cost-protection";
+import {
   InvalidBillingRedirectError,
   resolveSafeBillingRedirectUrl,
 } from "@/lib/billing/redirect-origin";
@@ -15,13 +27,18 @@ import {
   type PaidPlanTier,
 } from "@/lib/billing/stripe";
 
-const checkoutSchema = z.object({
-  plan: z.enum(["STUDENT", "PRO", "TEAM", "INSTITUTION"]),
+const productCheckoutSchema = z.object({
+  productId: z.string().min(1).max(64),
+  idempotencyKey: z.string().min(8).max(128).optional(),
+});
+
+const legacyStripeCheckoutSchema = z.object({
+  plan: z.enum(["PLUS", "STUDENT", "PRO", "TEAM", "INSTITUTION"]),
   successUrl: z.string().min(1).optional(),
   cancelUrl: z.string().min(1).optional(),
 });
 
-const CHECKOUT_RATE_LIMIT = { limit: 10, windowSeconds: 60 };
+const CHECKOUT_RATE_LIMIT = { limit: 15, windowSeconds: 60 };
 
 export async function POST(req: Request) {
   const user = await getSessionUser();
@@ -40,10 +57,51 @@ export async function POST(req: Request) {
   }
 
   const body = await req.json().catch(() => null);
-  const parsed = checkoutSchema.safeParse(body);
-  if (!parsed.success) return zodError(parsed.error);
+  if (!body || typeof body !== "object") {
+    return jsonError("Invalid checkout request payload.", 400);
+  }
 
-  const plan = parsed.data.plan as PaidPlanTier;
+  // Primary Razorpay productId-based server-authoritative checkout
+  if ("productId" in body) {
+    const parsed = productCheckoutSchema.safeParse(body);
+    if (!parsed.success) return zodError(parsed.error);
+
+    try {
+      await assertCostProtectionClear({
+        userId: user.id,
+        controlKey: "EMERGENCY_DISABLE_BILLING_CHECKOUT",
+        operation: "billing_checkout",
+      });
+
+      const session = await createCheckoutSession({
+        userId: user.id,
+        userEmail: user.email ?? "",
+        productId: parsed.data.productId,
+        idempotencyKey: parsed.data.idempotencyKey,
+      });
+      return NextResponse.json(session, { status: 200 });
+    } catch (err) {
+      if (err instanceof EmergencyControlActiveError) {
+        return jsonError(err.message, err.status, { code: err.code });
+      }
+      if (err instanceof BillingBusinessRuleError) {
+        return jsonError(err.message, err.status, { code: err.code });
+      }
+      if (err instanceof BillingGatewayNotConfiguredError) {
+        return jsonError(err.message, err.status, { code: err.code });
+      }
+      if (err instanceof BillingGatewayApiError) {
+        return jsonError(err.message, err.status, { code: err.code });
+      }
+      throw err;
+    }
+  }
+
+  // Legacy Stripe checkout path retained strictly for backward-compatible callers
+  const parsedLegacy = legacyStripeCheckoutSchema.safeParse(body);
+  if (!parsedLegacy.success) return zodError(parsedLegacy.error);
+
+  const plan = parsedLegacy.data.plan as PaidPlanTier;
   if (!PAID_PLAN_TIERS.includes(plan)) {
     return jsonError("Unsupported subscription plan tier.", 400);
   }
@@ -52,12 +110,12 @@ export async function POST(req: Request) {
   let cancelUrl: string;
   try {
     successUrl = resolveSafeBillingRedirectUrl(
-      parsed.data.successUrl,
+      parsedLegacy.data.successUrl,
       req.url,
       "/settings?billing=success"
     );
     cancelUrl = resolveSafeBillingRedirectUrl(
-      parsed.data.cancelUrl,
+      parsedLegacy.data.cancelUrl,
       req.url,
       "/settings?billing=cancelled"
     );
@@ -76,7 +134,6 @@ export async function POST(req: Request) {
       successUrl,
       cancelUrl,
     });
-
     return NextResponse.json(session, { status: 200 });
   } catch (err) {
     if (err instanceof StripeNotConfiguredError) {
@@ -88,4 +145,3 @@ export async function POST(req: Request) {
     throw err;
   }
 }
-

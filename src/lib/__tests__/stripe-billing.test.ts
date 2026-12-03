@@ -64,6 +64,7 @@ import { POST as postCheckoutRoute } from "@/app/api/billing/checkout/route";
 import { POST as postPortalRoute } from "@/app/api/billing/portal/route";
 import { POST as postWebhookRoute } from "@/app/api/billing/webhook/route";
 import { BillingPanel } from "@/components/settings/billing-panel";
+import { getPlanLimits } from "@/lib/plans";
 
 describe("Phase 15 — Stripe Subscription Billing, Webhooks & Entitlements (Task 15-04)", () => {
   const webhookSecret = "whsec_test_phase15_secret";
@@ -493,7 +494,7 @@ describe("Phase 15 — Stripe Subscription Billing, Webhooks & Entitlements (Tas
       const summary = await getUserBillingSummary("user-1");
       expect(summary.subscription.plan).toBe("FREE");
       expect(summary.subscription.status).toBe("CANCELLED");
-      expect(summary.limits.aiCreditsPerMonth).toBe(200);
+      expect(summary.limits.aiCreditsPerMonth).toBe(getPlanLimits("FREE").aiCreditsPerMonth);
     });
   });
 });

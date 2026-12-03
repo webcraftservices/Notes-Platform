@@ -64,11 +64,15 @@ describe("next.config.js security headers (Phase 9.3)", () => {
     it("never allows a third-party script/style/img host (except explicitly allowed storage)", async () => {
       const headers = await getHeaders();
       const csp = headers["Content-Security-Policy"];
-      // R2 storage and Web3Forms are required for connect-src; Aceternity for onboarding assets
+      // R2 storage, Web3Forms, Aceternity, and Razorpay Standard Checkout are explicitly allowed
       const allowedHosts = [
         "https://f03d7c364f5dd204ce76f719835c5c28.r2.cloudflarestorage.com",
         "https://assets.aceternity.com",
         "https://api.web3forms.com",
+        "https://checkout.razorpay.com",
+        "https://api.razorpay.com",
+        "https://cdn.razorpay.com",
+        "https://lumberjack.razorpay.com",
       ];
       let cspFiltered = csp || "";
       for (const host of allowedHosts) {

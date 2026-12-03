@@ -19,6 +19,12 @@ generator client {
   previewFeatures = ["postgresqlExtensions"]
 }
 
+// Note (Prisma 5.22.0): `datasource db` intentionally keeps `url = env("DATABASE_URL")`
+// without declaring `directUrl = env("DIRECT_URL")` in PSL, because `directUrl = env(...)`
+// turns `DIRECT_URL` into a mandatory env var (`P1012`) for `prisma validate` and runtime/CI/
+// Compose `migrator` environments that only provide `DATABASE_URL`. Migration CLIs (`npm run
+// db:migrate:deploy`, `scripts/prisma-direct.mjs`, `scripts/migration-preflight.mjs`) resolve
+// `DIRECT_URL` (or `DIRECT_DATABASE_URL`) safely when running DDL against pooled Neon URLs.
 datasource db {
   provider   = "postgresql"
   url        = env("DATABASE_URL")
@@ -30,39 +36,53 @@ datasource db {
 // ----------------------------------------------------------------------------
 
 model User {
-  id            String    @id @default(cuid())
-  email         String    @unique
+  id            String       @id @default(cuid())
+  email         String       @unique
   emailVerified DateTime?
   passwordHash  String? // null when the user only ever used OAuth
   name          String?
   image         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  platformRole  PlatformRole @default(USER)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
   deletedAt     DateTime?
 
-  profile           Profile?
-  accounts          Account[] // OAuth provider links (NextAuth)
-  sessions          Session[]
-  connectedAccounts ConnectedAccount[] // Google Drive/Docs etc.
-  workspaces        WorkspaceMember[]
-  ownedWorkspaces   Workspace[]        @relation("WorkspaceOwner")
-  groupMemberships  GroupMember[]
-  ownedGroups       Group[]            @relation("GroupOwner")
-  materials         Material[]
-  notes             Note[]
-  aiConversations   AIConversation[]
-  processingJobs    ProcessingJob[]
-  notifications     Notification[]
-  flashcardDecks    FlashcardDeck[]
-  quizzes           Quiz[]
-  quizAttempts      QuizAttempt[]
-  flashcardReviews  FlashcardReview[]
-  activityLogs      ActivityLog[]
-  subscription      Subscription?
-  usageRecords      UsageRecord[]
-  favorites         Favorite[]
+  profile             Profile?
+  accounts            Account[] // OAuth provider links (NextAuth)
+  sessions            Session[]
+  connectedAccounts   ConnectedAccount[] // Google Drive/Docs etc.
+  workspaces          WorkspaceMember[]
+  ownedWorkspaces     Workspace[]           @relation("WorkspaceOwner")
+  groupMemberships    GroupMember[]
+  ownedGroups         Group[]               @relation("GroupOwner")
+  materials           Material[]
+  notes               Note[]
+  aiConversations     AIConversation[]
+  processingJobs      ProcessingJob[]
+  notifications       Notification[]
+  flashcardDecks      FlashcardDeck[]
+  quizzes             Quiz[]
+  quizAttempts        QuizAttempt[]
+  flashcardReviews    FlashcardReview[]
+  activityLogs        ActivityLog[]
+  subscription        Subscription?
+  usageRecords        UsageRecord[]
+  favorites           Favorite[]
+  purchaseOrders      PurchaseOrder[]
+  paymentTransactions PaymentTransaction[]
+  refundRecords       RefundRecord[]
+  entitlementBuckets  EntitlementBucket[]
+  quotaReservations   QuotaReservation[]
+  entitlementLedger   EntitlementLedger[]
+  providerCostEvents  ProviderCostEvent[]
 
   @@index([email])
+}
+
+enum PlatformRole {
+  USER
+  BILLING_ADMIN
+  SUPER_ADMIN
 }
 
 // Public-facing / editable profile data, separated from auth-critical User fields.
@@ -1098,7 +1118,7 @@ model Favorite {
 }
 
 // ----------------------------------------------------------------------------
-// BILLING / PLAN CONFIGURATION (payment-ready, not payment-required — §63)
+// BILLING, MONETIZATION, ENTITLEMENTS & COST LEDGER
 // ----------------------------------------------------------------------------
 
 model Subscription {
@@ -1107,24 +1127,39 @@ model Subscription {
   user                   User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   plan                   PlanTier           @default(FREE)
   status                 SubscriptionStatus @default(ACTIVE)
-  externalCustomerId     String? // Stripe customer ID (cus_...)
-  externalSubscriptionId String?            @unique // Stripe subscription ID (sub_...)
-  externalPriceId        String? // Stripe price ID (price_...)
+  provider               String             @default("razorpay") // "razorpay" | "stripe"
+  externalCustomerId     String? // Gateway customer ID
+  externalSubscriptionId String?            @unique // Gateway subscription ID (sub_...)
+  externalPriceId        String? // Gateway plan/price ID
   billingInterval        String? // "month" | "year"
+  pendingPlan            PlanTier?
+  pendingBillingInterval String?
   cancelAtPeriodEnd      Boolean            @default(false)
   currentPeriodStart     DateTime?
   currentPeriodEnd       DateTime?
+  entitlementCycleStart  DateTime?
+  entitlementCycleEnd    DateTime?
+  graceUntil             DateTime?
+  paymentMethodType      String? // "upi" | "card" | "emandate" | "netbanking"
+  lastPaymentId          String?
   canceledAt             DateTime?
   lastWebhookEventAt     DateTime?
+  lastReconciledAt       DateTime?
+  metadata               Json?
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 
+  purchaseOrders      PurchaseOrder[]
+  paymentTransactions PaymentTransaction[]
+  entitlementBuckets  EntitlementBucket[]
+
   @@index([externalCustomerId])
+  @@index([status, currentPeriodEnd])
 }
 
 model BillingWebhookEvent {
   id              String    @id @default(cuid())
-  provider        String    @default("stripe")
+  provider        String    @default("razorpay")
   externalEventId String    @unique
   eventType       String
   eventCreatedAt  DateTime?
@@ -1136,10 +1171,12 @@ model BillingWebhookEvent {
 
   @@index([userId])
   @@index([eventType])
+  @@index([provider, status])
 }
 
 enum PlanTier {
   FREE
+  PLUS
   STUDENT
   PRO
   TEAM
@@ -1151,6 +1188,332 @@ enum SubscriptionStatus {
   PAST_DUE
   CANCELLED
   TRIALING
+  EXPIRED
+  PAUSED
+}
+
+enum BillingProductKind {
+  SUBSCRIPTION
+  EXAM_PACK
+  TRANSCRIPTION_PACK
+}
+
+enum PurchaseOrderStatus {
+  CREATED
+  PAYMENT_PENDING
+  PAYMENT_INITIATED
+  PAYMENT_VERIFIED
+  ENTITLEMENT_GRANT_PENDING
+  ENTITLEMENT_GRANTED
+  PAYMENT_FAILED
+  CANCELLED
+  REFUND_PENDING
+  REFUND_COMPLETED
+  PARTIALLY_REFUNDED
+  DISPUTED
+  CHARGEBACK
+  RECONCILIATION_REQUIRED
+}
+
+enum PaymentTransactionStatus {
+  INITIATED
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUND_PENDING
+  REFUNDED
+  PARTIALLY_REFUNDED
+  DISPUTED
+  CHARGEBACK
+}
+
+enum RefundKind {
+  REFUND
+  PARTIAL_REFUND
+  CHARGEBACK
+  DISPUTE
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+enum EntitlementResourceType {
+  AI_NOTE
+  AI_TUTOR
+  AI_QUIZ
+  FLASHCARD_BATCH
+  TRANSCRIPTION_SECONDS
+  MATERIAL_UPLOAD
+  AI_MATERIAL_QA
+  SEMANTIC_SEARCH
+}
+
+enum EntitlementSourceType {
+  SUBSCRIPTION
+  EXAM_PACK
+  TRANSCRIPTION_PACK
+  ADMIN_GRANT
+}
+
+enum EntitlementBucketStatus {
+  ACTIVE
+  EXHAUSTED
+  EXPIRED
+  REVOKED
+  FROZEN
+}
+
+enum QuotaReservationStatus {
+  RESERVED
+  FINALIZED
+  RELEASED
+  EXPIRED
+  RECONCILE_REQUIRED
+}
+
+enum LedgerEventType {
+  PURCHASE_GRANT
+  SUBSCRIPTION_GRANT
+  RENEWAL_GRANT
+  RESERVATION
+  CONSUMPTION
+  RELEASE
+  EXPIRATION
+  REFUND_ADJUSTMENT
+  CHARGEBACK_ADJUSTMENT
+  ADMIN_ADJUSTMENT
+  RECONCILIATION
+  RECOVERY
+}
+
+enum LedgerEntryStatus {
+  APPLIED
+  PENDING
+  REVERSED
+}
+
+model PurchaseOrder {
+  id                     String              @id @default(cuid())
+  userId                 String
+  user                   User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscriptionId         String?
+  subscription           Subscription?       @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  productId              String
+  catalogVersion         String
+  productKind            BillingProductKind
+  billingInterval        String?
+  amountPaise            Int
+  currency               String              @default("INR")
+  status                 PurchaseOrderStatus @default(CREATED)
+  provider               String              @default("razorpay")
+  providerOrderId        String?             @unique
+  providerSubscriptionId String?
+  providerPaymentId      String?
+  idempotencyKey         String?             @unique
+  productSnapshot        Json
+  metadata               Json?
+  verifiedAt             DateTime?
+  grantedAt              DateTime?
+  createdAt              DateTime            @default(now())
+  updatedAt              DateTime            @default(now()) @updatedAt
+
+  transactions       PaymentTransaction[]
+  refunds            RefundRecord[]
+  entitlementBuckets EntitlementBucket[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@index([providerSubscriptionId])
+}
+
+model PaymentTransaction {
+  id                String                   @id @default(cuid())
+  userId            String
+  user              User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purchaseOrderId   String?
+  purchaseOrder     PurchaseOrder?           @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+  subscriptionId    String?
+  subscription      Subscription?            @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  provider          String                   @default("razorpay")
+  providerPaymentId String                   @unique
+  providerOrderId   String?
+  providerInvoiceId String?
+  amountPaise       Int
+  refundedPaise     Int                      @default(0)
+  currency          String                   @default("INR")
+  method            String?
+  status            PaymentTransactionStatus @default(INITIATED)
+  failureReason     String?
+  rawMetadata       Json?
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @default(now()) @updatedAt
+
+  refunds RefundRecord[]
+
+  @@index([userId, createdAt])
+  @@index([purchaseOrderId])
+  @@index([subscriptionId])
+  @@index([status])
+}
+
+model RefundRecord {
+  id                   String              @id @default(cuid())
+  userId               String
+  user                 User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purchaseOrderId      String?
+  purchaseOrder      PurchaseOrder?      @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+  paymentTransactionId String?
+  paymentTransaction   PaymentTransaction? @relation(fields: [paymentTransactionId], references: [id], onDelete: SetNull)
+  provider             String              @default("razorpay")
+  providerRefundId     String              @unique
+  kind                 RefundKind          @default(REFUND)
+  amountPaise          Int
+  status               RefundStatus        @default(PENDING)
+  reason               String?
+  policyOutcome        String?
+  initiatedBy          String?
+  processedAt          DateTime?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @default(now()) @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([purchaseOrderId])
+  @@index([status])
+}
+
+model EntitlementBucket {
+  id                String                  @id @default(cuid())
+  userId            String
+  user              User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resourceType      EntitlementResourceType
+  sourceType        EntitlementSourceType
+  productId         String
+  catalogVersion    String
+  purchaseOrderId   String?
+  purchaseOrder     PurchaseOrder?          @relation(fields: [purchaseOrderId], references: [id], onDelete: SetNull)
+  subscriptionId    String?
+  subscription      Subscription?           @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  cycleKey          String?
+  priorityGroup     Int // 1 = temporary exam pack or purchased transcription pack, 2 = subscription allowance
+  initialQuantity   Int
+  remainingQuantity Int
+  reservedQuantity  Int                     @default(0)
+  activatedAt       DateTime                @default(now())
+  expiresAt         DateTime?
+  status            EntitlementBucketStatus @default(ACTIVE)
+  grantKey          String?                 @unique
+  metadata          Json?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @default(now()) @updatedAt
+
+  @@index([userId, resourceType, status, priorityGroup, expiresAt])
+  @@index([purchaseOrderId])
+  @@index([subscriptionId, cycleKey])
+}
+
+model QuotaReservation {
+  id              String                  @id @default(cuid())
+  userId          String
+  user            User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resourceType    EntitlementResourceType
+  operationId     String                  @unique
+  requestId       String?
+  jobId           String?
+  status          QuotaReservationStatus  @default(RESERVED)
+  totalReserved   Int
+  totalConsumed   Int                     @default(0)
+  allocations     Json // Array<{ bucketId: string; reserved: number; consumed: number }>
+  provider        String?
+  model           String?
+  estimatedCostUsd Float?
+  actualCostUsd   Float?
+  failureReason   String?
+  expiresAt       DateTime
+  finalizedAt     DateTime?
+  releasedAt      DateTime?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @default(now()) @updatedAt
+
+  @@index([userId, resourceType, status])
+  @@index([status, expiresAt])
+  @@index([jobId])
+}
+
+model EntitlementLedger {
+  id               String                  @id @default(cuid())
+  userId           String
+  user             User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resourceType     EntitlementResourceType
+  eventType        LedgerEventType
+  status           LedgerEntryStatus       @default(APPLIED)
+  quantityDelta    Int
+  bucketId         String?
+  entitlementSource EntitlementSourceType?
+  productId        String?
+  purchaseOrderId  String?
+  subscriptionId   String?
+  requestId        String?
+  reservationId    String?
+  jobId            String?
+  provider         String?
+  model            String?
+  tokensInput      Int?
+  tokensOutput     Int?
+  estimatedCostUsd Float?
+  actualCostUsd    Float?
+  reason           String?
+  idempotencyKey   String?                 @unique
+  metadata         Json?
+  expiresAt        DateTime?
+  createdAt        DateTime                @default(now())
+
+  @@index([userId, createdAt])
+  @@index([userId, resourceType, createdAt])
+  @@index([bucketId])
+  @@index([purchaseOrderId])
+  @@index([reservationId])
+}
+
+model ProviderCostEvent {
+  id                String                  @id @default(cuid())
+  userId            String
+  user              User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resourceType      EntitlementResourceType?
+  entitlementSource EntitlementSourceType?
+  operation         String
+  provider          String
+  model             String?
+  providerRequestId String?
+  jobId             String?
+  requestId         String?
+  reservationId     String?
+  tokensInput       Int?
+  tokensOutput      Int?
+  audioSeconds      Int?
+  retryCount        Int                     @default(0)
+  durationMs        Int?
+  success           Boolean
+  estimatedCostUsd  Float                   @default(0)
+  actualCostUsd     Float?
+  costSource        String                  @default("ESTIMATED") // "ESTIMATED" | "VERIFIED_PROVIDER"
+  errorCategory     String?
+  createdAt         DateTime                @default(now())
+
+  @@index([userId, createdAt])
+  @@index([provider, createdAt])
+  @@index([success, createdAt])
+}
+
+model BillingSystemControl {
+  key       String   @id
+  enabled   Boolean  @default(false)
+  reason    String?
+  metadata  Json?
+  updatedBy String?
+  updatedAt DateTime @default(now()) @updatedAt
 }
 
 // Append-only usage ledger. Aggregate views/materialized rollups are built

@@ -45,14 +45,14 @@ function buildCspHeader() {
   return [
     "default-src 'self'",
     process.env.NODE_ENV === "development"
-      ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
-      : "script-src 'self' 'unsafe-inline'",
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https://assets.aceternity.com",
+      ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://checkout.razorpay.com"
+      : "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com",
+    "style-src 'self' 'unsafe-inline' https://checkout.razorpay.com",
+    "img-src 'self' data: blob: https://assets.aceternity.com https://cdn.razorpay.com https://checkout.razorpay.com",
     "font-src 'self' data:",
     "media-src 'self' blob:",
-    `connect-src 'self' ${storageOrigins} https://api.web3forms.com`.trim(),
-    "frame-src 'self'",
+    `connect-src 'self' ${storageOrigins} https://api.web3forms.com https://api.razorpay.com https://checkout.razorpay.com https://lumberjack.razorpay.com`.trim(),
+    "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com",
     "frame-ancestors 'self'",
     "object-src 'none'",
     "base-uri 'self'",
@@ -84,11 +84,23 @@ const nextConfig = {
   experimental: {
     serverActions: { bodySizeLimit: "2mb" },
     instrumentationHook: true,
-    serverComponentsExternalPackages: ["bullmq", "ioredis", "pdfjs-dist"],
+    serverComponentsExternalPackages: [
+      "bullmq",
+      "ioredis",
+      "pdfjs-dist",
+      "@gutenye/ocr-common",
+      "@gutenye/ocr-models",
+      "onnxruntime-node",
+      "@napi-rs/canvas",
+      "sharp",
+      "exceljs",
+    ],
     outputFileTracingIncludes: {
       "/**": [
         "./node_modules/pdfjs-dist/package.json",
+        "./node_modules/pdfjs-dist/legacy/build/**/*",
         "./node_modules/pdfjs-dist/standard_fonts/**/*",
+        "./node_modules/@gutenye/ocr-models/assets/**/*",
       ],
     },
   },
@@ -114,6 +126,15 @@ const nextConfig = {
       )
     );
     return config;
+  },
+  async redirects() {
+    return [
+      {
+        source: "/dashboard",
+        destination: "/home",
+        permanent: false,
+      },
+    ];
   },
   async headers() {
     return [{ source: "/:path*", headers: buildSecurityHeaders() }];

@@ -24,10 +24,16 @@ import { getPlanLimits, PLAN_LIMITS, type PlanLimits } from "@/lib/plans";
 import { getAIUsage } from "@/lib/ai-quota";
 import { getStorageUsage } from "@/lib/storage-usage";
 import { getRecordingUsage } from "@/lib/recording-usage";
+import {
+  hasBillingWebhookEventTable,
+  hasSubscriptionBillingColumns,
+  SUBSCRIPTION_BASE_SELECT,
+} from "@/lib/schema-compat";
 
 export type PaidPlanTier = Exclude<PlanTier, "FREE">;
 
 export const PAID_PLAN_TIERS: PaidPlanTier[] = [
+  "PLUS",
   "STUDENT",
   "PRO",
   "TEAM",
@@ -41,27 +47,32 @@ export const PLAN_DISPLAY_PRICING: Record<
   FREE: {
     monthlyUsd: 0,
     intervalLabel: "Free forever",
-    description: "Essential notes, 200 AI credits/mo, and 1 GB storage.",
+    description: "5 active subjects, 500 MB storage, 3h/mo transcription, and core AI quotas.",
+  },
+  PLUS: {
+    monthlyUsd: 2,
+    intervalLabel: "₹149 / month",
+    description: "Unlimited subjects, 5 GB storage, 10h/mo transcription, and 300 AI Tutor msgs/mo.",
   },
   STUDENT: {
     monthlyUsd: 9,
     intervalLabel: "$9 / month",
-    description: "1,500 AI credits/mo, AI Tutor, Google Drive sync, and 10 GB storage.",
+    description: "Legacy Student tier mapped to Plus entitlements.",
   },
   PRO: {
-    monthlyUsd: 19,
-    intervalLabel: "$19 / month",
-    description: "6,000 AI credits/mo, 3,000 recording mins/mo, and 50 GB storage.",
+    monthlyUsd: 4,
+    intervalLabel: "₹299 / month",
+    description: "Unlimited subjects, 20 GB storage, 15h/mo transcription, and 1,000 AI Tutor msgs/mo.",
   },
   TEAM: {
     monthlyUsd: 49,
     intervalLabel: "$49 / month",
-    description: "25,000 AI credits/mo, up to 100 group members, and 200 GB storage.",
+    description: "Legacy Team tier mapped to Pro entitlements.",
   },
   INSTITUTION: {
     monthlyUsd: 199,
     intervalLabel: "$199 / month",
-    description: "150,000 AI credits/mo, 1,000 group members, and 1 TB storage.",
+    description: "Legacy Institution tier mapped to Pro entitlements.",
   },
 };
 
@@ -296,6 +307,7 @@ export async function createStripeCheckoutSession(input: {
 
   const existingSub = await db.subscription.findUnique({
     where: { userId: input.userId },
+    select: { externalCustomerId: true },
   });
 
   const form = new URLSearchParams();
@@ -356,6 +368,7 @@ export async function createStripeBillingPortalSession(input: {
 
   const subscription = await db.subscription.findUnique({
     where: { userId: input.userId },
+    select: { externalCustomerId: true },
   });
 
   if (!subscription?.externalCustomerId) {
@@ -423,6 +436,16 @@ export async function processStripeWebhookEvent(
 
   if (!event?.id || !event?.type || !event?.data?.object) {
     throw new StripeSignatureVerificationError("Malformed Stripe event structure.");
+  }
+
+  const [hasWebhookTable, hasSubCols] = await Promise.all([
+    hasBillingWebhookEventTable(),
+    hasSubscriptionBillingColumns(),
+  ]);
+  if (!hasWebhookTable || !hasSubCols) {
+    throw new StripeNotConfiguredError(
+      "Stripe webhook persistence requires database migration phase15_durable_jobs_and_billing."
+    );
   }
 
   const eventCreatedAt =
@@ -583,9 +606,9 @@ export async function processStripeWebhookEvent(
             mappedStatus === "CANCELLED"
               ? "FREE"
               : resolvePlanTierFromStripe(
-                  priceId ?? targetSub?.externalPriceId,
-                  typeof metadata.plan === "string" ? metadata.plan : null
-                );
+                priceId ?? targetSub?.externalPriceId,
+                typeof metadata.plan === "string" ? metadata.plan : null
+              );
 
           const periodStart =
             typeof obj.current_period_start === "number"
@@ -779,12 +802,49 @@ export interface UserBillingSummary {
  * real-time quota usage for `GET /api/billing/subscription` and the Settings UI.
  */
 export async function getUserBillingSummary(userId: string): Promise<UserBillingSummary> {
-  const [subscription, aiUsage, storageUsage, recordingUsage] = await Promise.all([
-    db.subscription.findUnique({ where: { userId } }),
+  const [subResult, aiUsage, storageUsage, recordingUsage] = await Promise.all([
+    (async () => {
+      try {
+        const hasSubCols = await hasSubscriptionBillingColumns();
+        if (hasSubCols) {
+          return await db.subscription.findUnique({ where: { userId } });
+        }
+        const fallback = await db.subscription.findUnique({
+          where: { userId },
+          select: SUBSCRIPTION_BASE_SELECT,
+        });
+        if (!fallback) return null;
+        return {
+          ...fallback,
+          billingInterval: null as string | null,
+          cancelAtPeriodEnd: false,
+          currentPeriodStart: null as Date | null,
+        };
+      } catch (err) {
+        console.warn("[getUserBillingSummary] Full subscription query failed, trying safe fallback:", err);
+        try {
+          const fallback = await db.subscription.findUnique({
+            where: { userId },
+            select: { plan: true, status: true, externalCustomerId: true },
+          });
+          if (!fallback) return null;
+          return {
+            ...fallback,
+            billingInterval: null as string | null,
+            cancelAtPeriodEnd: false,
+            currentPeriodStart: null as Date | null,
+            currentPeriodEnd: null as Date | null,
+          };
+        } catch {
+          return null;
+        }
+      }
+    })(),
     getAIUsage(userId),
     getStorageUsage(userId),
     getRecordingUsage(userId),
   ]);
+  const subscription = subResult;
 
   const planTier: PlanTier =
     !subscription || subscription.status === "CANCELLED"
