@@ -750,7 +750,7 @@ describe("Isolated Single-Job Embedding Recovery", () => {
 
   describe("CLI entrypoint safety (preflight vs execute)", () => {
     it("runs --preflight cleanly without mutating DB/Redis/Azure or leaking secrets, and blocks missing execute confirmations", async () => {
-      const { runRecoveryCli } = await import("../../../../scripts/recover-stranded-embedding-job");
+      const { runRecoveryCli } = await import("../isolated-embedding-recovery-cli");
       const h = createHarness();
       const out: string[] = [];
       const err: string[] = [];
