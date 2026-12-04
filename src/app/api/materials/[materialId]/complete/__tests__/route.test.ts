@@ -35,7 +35,7 @@ function fakeS3() {
   return s3;
 }
 
-const call = () => POST(new Request("https://example.test/api/materials/mat-1/complete", { method: "POST" }), { params: { materialId: "mat-1" } });
+const call = () => POST(new Request("https://example.test/api/materials/mat-1/complete", { method: "POST" }), { params: Promise.resolve({ materialId: "mat-1" }) });
 
 describe("POST /api/materials/[id]/complete — S3 backend", () => {
   let s3: ReturnType<typeof fakeS3>;

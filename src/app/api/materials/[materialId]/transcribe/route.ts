@@ -30,7 +30,8 @@ import { getUserPlanLimits } from "@/lib/plans";
  */
 const TRANSCRIBE_RATE_LIMIT = { limit: 10, windowSeconds: 10 * 60 };
 
-export async function POST(_req: Request, { params }: { params: { materialId: string } }) {
+export async function POST(_req: Request, props: { params: Promise<{ materialId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

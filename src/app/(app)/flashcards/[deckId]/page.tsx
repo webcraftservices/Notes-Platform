@@ -12,7 +12,8 @@ import { FlashcardDeckPage as FlashcardDeckPageView } from "@/components/flashca
  * deck-level study statistics (`dueCount`, `newCount`, `learningCount`,
  * `reviewCount`, `suspendedCount`).
  */
-export default async function FlashcardDeckPage({ params }: { params: { deckId: string } }) {
+export default async function FlashcardDeckPage(props: { params: Promise<{ deckId: string }> }) {
+  const params = await props.params;
   const user = await requireUser();
   const deck = await requireFlashcardDeck(params.deckId, user.id);
 

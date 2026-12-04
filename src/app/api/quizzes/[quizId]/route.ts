@@ -16,7 +16,8 @@ import { toPublicQuiz } from "@/lib/quiz-serialization";
  * shared, attempts are private per user; this phase's result is returned
  * inline by the submission response, not re-fetched here).
  */
-export async function GET(_req: Request, { params }: { params: { quizId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ quizId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

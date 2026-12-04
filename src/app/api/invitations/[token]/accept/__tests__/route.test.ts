@@ -109,7 +109,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
   it("rejects unauthenticated requests with 401 Unauthorized", async () => {
     access.getSessionUser.mockResolvedValue(null);
 
-    const res = await POST(makeAcceptRequest(), { params: { token: "token-1" } });
+    const res = await POST(makeAcceptRequest(), { params: Promise.resolve({ token: "token-1" }) });
     expect(res.status).toBe(401);
     const body = await res.json();
     expect(body.error).toContain("sign in");
@@ -119,7 +119,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
   it("returns 404 when invitation token does not exist", async () => {
     db.groupInvitation.findUnique.mockResolvedValue(null);
 
-    const res = await POST(makeAcceptRequest(), { params: { token: "missing-token" } });
+    const res = await POST(makeAcceptRequest(), { params: Promise.resolve({ token: "missing-token" }) });
     expect(res.status).toBe(404);
     expect(db.groupMember.create).not.toHaveBeenCalled();
   });
@@ -143,7 +143,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     });
 
     const res = await POST(makeAcceptRequest("deleted-group-token"), {
-      params: { token: "deleted-group-token" },
+      params: Promise.resolve({ token: "deleted-group-token" }),
     });
 
     expect(res.status).toBe(404);
@@ -176,7 +176,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     db.$queryRaw.mockResolvedValue([{ id: "grp-raced", deletedAt: new Date() }]);
 
     const res = await POST(makeAcceptRequest("race-lock-token"), {
-      params: { token: "race-lock-token" },
+      params: Promise.resolve({ token: "race-lock-token" }),
     });
 
     expect(res.status).toBe(404);
@@ -207,7 +207,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     db.group.findUnique.mockResolvedValue(null);
 
     const res = await POST(makeAcceptRequest("race-token"), {
-      params: { token: "race-token" },
+      params: Promise.resolve({ token: "race-token" }),
     });
 
     expect(res.status).toBe(404);
@@ -239,7 +239,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     db.groupInvitation.updateMany.mockResolvedValue({ count: 1 });
 
     const res = await POST(makeAcceptRequest("expired-token"), {
-      params: { token: "expired-token" },
+      params: Promise.resolve({ token: "expired-token" }),
     });
 
     expect(res.status).toBe(409);
@@ -272,7 +272,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     mockActiveLockQueries({ id: "inv-used", token: "used-token", status: "ACCEPTED" });
 
     const res = await POST(makeAcceptRequest("used-token"), {
-      params: { token: "used-token" },
+      params: Promise.resolve({ token: "used-token" }),
     });
 
     expect(res.status).toBe(409);
@@ -299,7 +299,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     mockActiveLockQueries({ id: "inv-diff", token: "diff-token", email: "other@example.com" });
 
     const res = await POST(makeAcceptRequest("diff-token"), {
-      params: { token: "diff-token" },
+      params: Promise.resolve({ token: "diff-token" }),
     });
 
     expect(res.status).toBe(403);
@@ -336,7 +336,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     });
 
     const res = await POST(makeAcceptRequest("valid-token"), {
-      params: { token: "valid-token" },
+      params: Promise.resolve({ token: "valid-token" }),
     });
 
     expect(res.status).toBe(200);
@@ -384,7 +384,7 @@ describe("POST /api/invitations/[token]/accept (Phase 10C.1B)", () => {
     db.groupInvitation.updateMany.mockResolvedValue({ count: 1 });
 
     const res = await POST(makeAcceptRequest("dup-token"), {
-      params: { token: "dup-token" },
+      params: Promise.resolve({ token: "dup-token" }),
     });
 
     expect(res.status).toBe(200);

@@ -573,7 +573,7 @@ describe.skipIf(!hasIsolatedTestDb)(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: "Live Route Chapter" }),
         }),
-        { params: { subjectId: subject.id } }
+        { params: Promise.resolve({ subjectId: subject.id }) }
       );
       expect(chapRes.status).toBe(201);
       const { chapter } = (await chapRes.json()) as { chapter: { id: string } };
@@ -584,7 +584,7 @@ describe.skipIf(!hasIsolatedTestDb)(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: "Live Route Topic" }),
         }),
-        { params: { chapterId: chapter.id } }
+        { params: Promise.resolve({ chapterId: chapter.id }) }
       );
       expect(topicRes.status).toBe(201);
       const { topic } = (await topicRes.json()) as { topic: { id: string } };
@@ -605,7 +605,7 @@ describe.skipIf(!hasIsolatedTestDb)(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: `${RUN_ID}_invitee@zenote.test`, role: "MEMBER" }),
         }),
-        { params: { groupId: group.id } }
+        { params: Promise.resolve({ groupId: group.id }) }
       );
       expect(invRes.status).toBe(201);
 
@@ -616,10 +616,10 @@ describe.skipIf(!hasIsolatedTestDb)(
 
       const [del1, del2] = await Promise.all([
         deleteGroupRoute(new Request(`https://example.test/api/groups/${group.id}`, { method: "DELETE" }), {
-          params: { groupId: group.id },
+          params: Promise.resolve({ groupId: group.id }),
         }),
         deleteGroupRoute(new Request(`https://example.test/api/groups/${group.id}`, { method: "DELETE" }), {
-          params: { groupId: group.id },
+          params: Promise.resolve({ groupId: group.id }),
         }),
       ]);
 

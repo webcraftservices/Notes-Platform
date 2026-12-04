@@ -26,7 +26,8 @@ import {
  * transitioning expired `PENDING` rows to `EXPIRED`), caller email match, and
  * active group state before creating the `GroupMember` row.
  */
-export async function POST(_req: Request, { params }: { params: { token: string } }) {
+export async function POST(_req: Request, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params;
   const sessionUser = await getSessionUser();
   if (!sessionUser) return UNAUTHORIZED();
 

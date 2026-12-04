@@ -3,7 +3,8 @@ import { db } from "@/lib/db";
 import { getSessionUser, getAccessibleNote, NotAuthorizedError } from "@/lib/access";
 import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
 
-export async function GET(_req: Request, { params }: { params: { noteId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ noteId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

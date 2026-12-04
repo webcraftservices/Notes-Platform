@@ -62,7 +62,7 @@ export function MaterialTranscribeSection({
   const [transcript, setTranscript] = useState<TranscriptData | null>(initialTranscript);
   const [starting, setStarting] = useState(false);
   const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval>>();
+  const pollRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const playerRef = useRef<AudioPlayerHandle>(null);
 
   const isActive = job?.status === "QUEUED" || job?.status === "RUNNING";

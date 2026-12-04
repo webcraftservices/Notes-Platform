@@ -51,7 +51,8 @@ async function revalidateGroupDeckMutationInTx(
  * `getAccessibleFlashcardDeck` says can reach it — the same owner-or-
  * scope-membership check as every other shared-content read in this app.
  */
-export async function GET(_req: Request, { params }: { params: { deckId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ deckId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -103,7 +104,8 @@ export async function GET(_req: Request, { params }: { params: { deckId: string 
 /**
  * Phase 13 — Rename a flashcard deck (requires deck ownership or group ADMIN+).
  */
-export async function PATCH(req: Request, { params }: { params: { deckId: string } }) {
+export async function PATCH(req: Request, props: { params: Promise<{ deckId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -149,7 +151,8 @@ export async function PATCH(req: Request, { params }: { params: { deckId: string
 /**
  * Phase 13 — Delete a flashcard deck and its cards (requires deck ownership or group ADMIN+).
  */
-export async function DELETE(_req: Request, { params }: { params: { deckId: string } }) {
+export async function DELETE(_req: Request, props: { params: Promise<{ deckId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

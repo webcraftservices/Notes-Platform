@@ -119,7 +119,8 @@ class TutorInsufficientMaterialError extends Error {
  * short-circuit, and its own `tutor_chat` usage category. CHAT keeps the
  * exact pre-8.4 behavior in every one of those dimensions.
  */
-export async function POST(req: Request, { params }: { params: { conversationId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ conversationId: string }> }) {
+  const params = await props.params;
   const requestId = getOrCreateRequestId(req);
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();

@@ -109,7 +109,8 @@ function assertIdempotentOperationMatches(
  *   and rapid-repeat duplicate protection, while preserving backward compatibility
  *   with legacy binary `{ flashcardId, wasCorrect }` callers.
  */
-export async function POST(req: Request, { params }: { params: { deckId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ deckId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

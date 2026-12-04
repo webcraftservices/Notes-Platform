@@ -32,7 +32,8 @@ import {
  * and the authenticated user's own attempt history summary (attempt count,
  * best score, and latest score).
  */
-export async function GET(_req: Request, { params }: { params: { topicId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ topicId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -103,7 +104,8 @@ const QUIZ_GENERATION_RATE_LIMIT = { limit: 5, windowSeconds: 60 };
  * authorize the Topic (for correct 404 vs 403) → quota → generation,
  * which re-resolves scope itself (see quiz-generation.ts's doc comment).
  */
-export async function POST(req: Request, { params }: { params: { topicId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ topicId: string }> }) {
+  const params = await props.params;
   const requestId = getOrCreateRequestId(req);
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();

@@ -50,8 +50,9 @@ async function revalidateGroupDeckMutationInTx(
  */
 export async function PATCH(
   req: Request,
-  { params }: { params: { deckId: string; cardId: string } }
+  props: { params: Promise<{ deckId: string; cardId: string }> }
 ) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -110,8 +111,9 @@ export async function PATCH(
  */
 export async function DELETE(
   _req: Request,
-  { params }: { params: { deckId: string; cardId: string } }
+  props: { params: Promise<{ deckId: string; cardId: string }> }
 ) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

@@ -48,7 +48,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     access.getSessionUser.mockResolvedValue(null);
 
     const res = await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
 
     expect(res.status).toBe(401);
@@ -59,7 +59,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     access.getAccessibleFlashcardDeck.mockResolvedValue(null);
 
     const res = await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
 
     expect(res.status).toBe(404);
@@ -69,7 +69,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     access.getAccessibleFlashcardDeck.mockRejectedValue(new access.NotAuthorizedError());
 
     const res = await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
 
     expect(res.status).toBe(403);
@@ -85,7 +85,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     });
 
     const res = await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
 
     expect(res.status).toBe(200);
@@ -95,7 +95,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
   });
 
   it("rejects a missing flashcardId with 400", async () => {
-    const res = await POST(makeRequest({ wasCorrect: true }), { params: { deckId: "deck-1" } });
+    const res = await POST(makeRequest({ wasCorrect: true }), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(res.status).toBe(400);
     expect(db.flashcardReview.create).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
   it("rejects a non-boolean wasCorrect with 400", async () => {
     const res = await POST(makeRequest({ flashcardId: "card-1", wasCorrect: "yes" }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
 
     expect(res.status).toBe(400);
@@ -111,7 +111,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
   });
 
   it("rejects a missing wasCorrect with 400", async () => {
-    const res = await POST(makeRequest({ flashcardId: "card-1" }), { params: { deckId: "deck-1" } });
+    const res = await POST(makeRequest({ flashcardId: "card-1" }), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(res.status).toBe(400);
   });
@@ -121,7 +121,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: "not json",
-    }), { params: { deckId: "deck-1" } });
+    }), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(res.status).toBe(400);
   });
@@ -130,7 +130,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     db.flashcard.findFirst.mockResolvedValue(null);
 
     const res = await POST(makeRequest({ flashcardId: "nonexistent", wasCorrect: true }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
 
     expect(res.status).toBe(400);
@@ -145,7 +145,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     db.flashcard.findFirst.mockResolvedValue(null);
 
     const res = await POST(makeRequest({ flashcardId: "card-from-other-deck", wasCorrect: true }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
 
     expect(res.status).toBe(400);
@@ -159,7 +159,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     const res = await POST(
       // Deliberately probing that an extra `userId` field on the request body has no effect.
       makeRequest({ flashcardId: "card-1", wasCorrect: true, userId: "someone-else" }),
-      { params: { deckId: "deck-1" } }
+      { params: Promise.resolve({ deckId: "deck-1" }) }
     );
 
     expect(res.status).toBe(200);
@@ -169,7 +169,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
   });
 
   it("persists wasCorrect exactly as submitted (Known → true)", async () => {
-    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), { params: { deckId: "deck-1" } });
+    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(db.flashcardReview.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ wasCorrect: true }) })
@@ -177,7 +177,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
   });
 
   it("persists wasCorrect exactly as submitted (Not Known → false)", async () => {
-    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: false }), { params: { deckId: "deck-1" } });
+    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: false }), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(db.flashcardReview.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ wasCorrect: false }) })
@@ -185,15 +185,15 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
   });
 
   it("allows multiple reviews for the same card — no uniqueness constraint, each call creates a new row", async () => {
-    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: false }), { params: { deckId: "deck-1" } });
-    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), { params: { deckId: "deck-1" } });
+    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: false }), { params: Promise.resolve({ deckId: "deck-1" }) });
+    await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(db.flashcardReview.create).toHaveBeenCalledTimes(2);
   });
 
   it("returns the sanitized created review in the response", async () => {
     const res = await POST(makeRequest({ flashcardId: "card-1", wasCorrect: true }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
     const json = await res.json();
 
@@ -204,7 +204,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     db.flashcardReview.findFirst.mockResolvedValue(null);
 
     const res = await POST(makeRequest({ flashcardId: "card-1", rating: "GOOD" }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
     expect(res.status).toBe(200);
     const json = await res.json();
@@ -252,7 +252,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     });
 
     const res = await POST(makeRequest({ flashcardId: "card-1", action: "SUSPEND" }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
     expect(res.status).toBe(200);
     const json = await res.json();
@@ -288,7 +288,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     });
 
     const unsuspendRes = await POST(makeRequest({ flashcardId: "card-1", action: "UNSUSPEND" }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
     expect(unsuspendRes.status).toBe(200);
     const unsuspendJson = await unsuspendRes.json();
@@ -324,7 +324,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
     });
 
     const res = await POST(makeRequest({ flashcardId: "card-1", action: "UNSUSPEND" }), {
-      params: { deckId: "deck-1" },
+      params: Promise.resolve({ deckId: "deck-1" }),
     });
     expect(res.status).toBe(409);
     const json = await res.json();
@@ -354,7 +354,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
     const res = await POST(
       makeRequest({ flashcardId: "card-1", rating: "EASY", idempotencyKey: "idem-key-123" }),
-      { params: { deckId: "deck-1" } }
+      { params: Promise.resolve({ deckId: "deck-1" }) }
     );
     expect(res.status).toBe(200);
     const json = await res.json();
@@ -486,10 +486,10 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       const [res1, res2] = await Promise.all([
         POST(makeRequest({ flashcardId: "card-1", rating: "GOOD", idempotencyKey: "concurrent-same-key" }), {
-          params: { deckId: "deck-1" },
+          params: Promise.resolve({ deckId: "deck-1" }),
         }),
         POST(makeRequest({ flashcardId: "card-1", rating: "GOOD", idempotencyKey: "concurrent-same-key" }), {
-          params: { deckId: "deck-1" },
+          params: Promise.resolve({ deckId: "deck-1" }),
         }),
       ]);
 
@@ -539,7 +539,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       const res = await POST(
         makeRequest({ flashcardId: "card-1", rating: "GOOD", idempotencyKey: "race-p2002-key" }),
-        { params: { deckId: "deck-1" } }
+        { params: Promise.resolve({ deckId: "deck-1" }) }
       );
 
       expect(res.status).toBe(200);
@@ -554,10 +554,10 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       const [res1, res2] = await Promise.all([
         POST(makeRequest({ flashcardId: "card-1", rating: "GOOD", idempotencyKey: "key-step-1" }), {
-          params: { deckId: "deck-1" },
+          params: Promise.resolve({ deckId: "deck-1" }),
         }),
         POST(makeRequest({ flashcardId: "card-1", rating: "GOOD", idempotencyKey: "key-step-2" }), {
-          params: { deckId: "deck-1" },
+          params: Promise.resolve({ deckId: "deck-1" }),
         }),
       ]);
 
@@ -584,10 +584,10 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       const [res1, res2] = await Promise.all([
         POST(makeRequest({ flashcardId: "card-1", rating: "GOOD" }), {
-          params: { deckId: "deck-1" },
+          params: Promise.resolve({ deckId: "deck-1" }),
         }),
         POST(makeRequest({ flashcardId: "card-1", rating: "AGAIN" }), {
-          params: { deckId: "deck-1" },
+          params: Promise.resolve({ deckId: "deck-1" }),
         }),
       ]);
 
@@ -619,13 +619,13 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       const firstRes = await POST(
         makeRequest({ flashcardId: "card-1", rating: "GOOD", idempotencyKey: "shared-idem-key" }),
-        { params: { deckId: "deck-1" } }
+        { params: Promise.resolve({ deckId: "deck-1" }) }
       );
       expect(firstRes.status).toBe(200);
 
       const conflictRes = await POST(
         makeRequest({ flashcardId: "card-2", rating: "GOOD", idempotencyKey: "shared-idem-key" }),
-        { params: { deckId: "deck-1" } }
+        { params: Promise.resolve({ deckId: "deck-1" }) }
       );
       expect(conflictRes.status).toBe(409);
       const conflictJson = await conflictRes.json();
@@ -638,14 +638,14 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       const firstRes = await POST(
         makeRequest({ flashcardId: "card-1", rating: "GOOD", idempotencyKey: "rating-conflict-key" }),
-        { params: { deckId: "deck-1" } }
+        { params: Promise.resolve({ deckId: "deck-1" }) }
       );
       expect(firstRes.status).toBe(200);
 
       // Reusing same key with rating: "AGAIN"
       const diffRatingRes = await POST(
         makeRequest({ flashcardId: "card-1", rating: "AGAIN", idempotencyKey: "rating-conflict-key" }),
-        { params: { deckId: "deck-1" } }
+        { params: Promise.resolve({ deckId: "deck-1" }) }
       );
       expect(diffRatingRes.status).toBe(409);
       const diffRatingJson = await diffRatingRes.json();
@@ -654,7 +654,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
       // Reusing same key with action: "SUSPEND"
       const diffActionRes = await POST(
         makeRequest({ flashcardId: "card-1", action: "SUSPEND", idempotencyKey: "rating-conflict-key" }),
-        { params: { deckId: "deck-1" } }
+        { params: Promise.resolve({ deckId: "deck-1" }) }
       );
       expect(diffActionRes.status).toBe(409);
       const diffActionJson = await diffActionRes.json();
@@ -669,7 +669,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       // First review succeeds
       const okRes = await POST(makeRequest({ flashcardId: "card-1", rating: "GOOD" }), {
-        params: { deckId: "deck-1" },
+        params: Promise.resolve({ deckId: "deck-1" }),
       });
       expect(okRes.status).toBe(200);
       expect(persisted).toHaveLength(1);
@@ -679,7 +679,7 @@ describe("POST /api/flashcards/[deckId]/reviews", () => {
 
       await expect(
         POST(makeRequest({ flashcardId: "card-1", rating: "AGAIN" }), {
-          params: { deckId: "deck-1" },
+          params: Promise.resolve({ deckId: "deck-1" }),
         })
       ).rejects.toThrow("Simulated database serialization failure");
 

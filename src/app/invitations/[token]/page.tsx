@@ -13,7 +13,8 @@ export const metadata: Metadata = {
   },
 };
 
-export default async function InvitationPage({ params }: { params: { token: string } }) {
+export default async function InvitationPage(props: { params: Promise<{ token: string }> }) {
+  const params = await props.params;
   // Same auth gate as every other page in this app (`requireUser()`
   // redirects to /sign-in). There is no existing return-URL/callbackUrl
   // convention anywhere in this repo to preserve the token through that

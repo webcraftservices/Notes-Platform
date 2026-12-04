@@ -88,7 +88,8 @@ async function verifyActiveNoteHierarchyWithinTx(
   return true;
 }
 
-export async function PATCH(req: Request, { params }: { params: { noteId: string } }) {
+export async function PATCH(req: Request, props: { params: Promise<{ noteId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -154,7 +155,8 @@ export async function PATCH(req: Request, { params }: { params: { noteId: string
   }
 }
 
-export async function DELETE(_req: Request, { params }: { params: { noteId: string } }) {
+export async function DELETE(_req: Request, props: { params: Promise<{ noteId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

@@ -63,20 +63,20 @@ describe("DELETE /api/materials/[materialId] — Material Deletion & Active Extr
 
   it("returns 401 when caller is unauthenticated", async () => {
     access.getSessionUser.mockResolvedValue(null);
-    const res = await DELETE(new Request("http://localhost"), { params: { materialId: "mat-1" } });
+    const res = await DELETE(new Request("http://localhost"), { params: Promise.resolve({ materialId: "mat-1" }) });
     expect(res.status).toBe(401);
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it("returns 404 when material is not accessible", async () => {
     access.getAccessibleMaterial.mockResolvedValue(null);
-    const res = await DELETE(new Request("http://localhost"), { params: { materialId: "mat-1" } });
+    const res = await DELETE(new Request("http://localhost"), { params: Promise.resolve({ materialId: "mat-1" }) });
     expect(res.status).toBe(404);
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it("atomically soft-deletes material under advisory lock, cancels queued/running jobs, and cancels in-flight extraction", async () => {
-    const res = await DELETE(new Request("http://localhost"), { params: { materialId: "mat-1" } });
+    const res = await DELETE(new Request("http://localhost"), { params: Promise.resolve({ materialId: "mat-1" }) });
     expect(res.status).toBe(200);
 
     // Advisory lock acquired inside transaction

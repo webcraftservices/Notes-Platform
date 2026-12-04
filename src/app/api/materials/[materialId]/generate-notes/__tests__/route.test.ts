@@ -48,7 +48,7 @@ vi.mock("@/lib/observability/datadog", () => ({
 import { POST } from "@/app/api/materials/[materialId]/generate-notes/route";
 
 const call = (id = "mat-1") =>
-  POST(new Request("https://example.test/x", { method: "POST" }), { params: { materialId: id } });
+  POST(new Request("https://example.test/x", { method: "POST" }), { params: Promise.resolve({ materialId: id }) });
 
 describe("POST /api/materials/[id]/generate-notes", () => {
   beforeEach(() => {

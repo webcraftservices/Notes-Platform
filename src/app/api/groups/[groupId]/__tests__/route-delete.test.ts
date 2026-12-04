@@ -74,7 +74,7 @@ const activeGroup = {
 
 const callDelete = (groupId = "group-1") =>
   DELETE(new Request(`https://example.test/api/groups/${groupId}`, { method: "DELETE" }), {
-    params: { groupId },
+    params: Promise.resolve({ groupId }),
   });
 
 describe("DELETE /api/groups/[groupId] — Atomic Group Deletion & Resource Isolation (Phase 10C.1D)", () => {

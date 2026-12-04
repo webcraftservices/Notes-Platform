@@ -22,7 +22,8 @@ const PAGE_SIZE = 30;
  * cap with a flat `take`), so this introduces the smallest workable
  * cursor scheme rather than a new pagination convention.
  */
-export async function GET(req: Request, { params }: { params: { groupId: string } }) {
+export async function GET(req: Request, props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

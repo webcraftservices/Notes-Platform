@@ -6,10 +6,20 @@ import { SearchBox } from "@/components/search/search-box";
 
 const mockReplace = vi.fn();
 let mockSearchParams = new URLSearchParams();
+let capturedOnChange: ((e: any) => void) | null = null;
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: mockReplace }),
   useSearchParams: () => mockSearchParams,
+}));
+
+vi.mock("@/components/ui/input", () => ({
+  Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => {
+    if (typeof props.onChange === "function" && props.placeholder?.includes("Search notes")) {
+      capturedOnChange = props.onChange;
+    }
+    return <input {...props} />;
+  },
 }));
 
 describe("SearchBox Component", () => {
@@ -17,6 +27,7 @@ describe("SearchBox Component", () => {
     vi.clearAllMocks();
     vi.useFakeTimers();
     mockSearchParams = new URLSearchParams();
+    capturedOnChange = null;
   });
 
   afterEach(() => {
@@ -30,20 +41,7 @@ describe("SearchBox Component", () => {
   });
 
   it("debounces rapid keystrokes by 250ms and prevents query storm", () => {
-    let capturedOnChange: ((e: any) => void) | null = null;
-
-    // Spy on React.createElement to capture the onChange passed to Input
-    const origCreateElement = React.createElement;
-    const createElementSpy = vi.spyOn(React, "createElement").mockImplementation((...args: any[]) => {
-      const [type, props] = args;
-      if (props && typeof props.onChange === "function" && props.placeholder?.includes("Search notes")) {
-        capturedOnChange = props.onChange;
-      }
-      return origCreateElement.apply(React, args as any);
-    });
-
     renderToStaticMarkup(<SearchBox initialQuery="" />);
-    createElementSpy.mockRestore();
 
     expect(capturedOnChange).toBeDefined();
 
@@ -71,20 +69,10 @@ describe("SearchBox Component", () => {
   });
 
   it("clears query parameter when search input is empty", () => {
-    let capturedOnChange: ((e: any) => void) | null = null;
-    const origCreateElement = React.createElement;
-    const createElementSpy = vi.spyOn(React, "createElement").mockImplementation((...args: any[]) => {
-      const [type, props] = args;
-      if (props && typeof props.onChange === "function" && props.placeholder?.includes("Search notes")) {
-        capturedOnChange = props.onChange;
-      }
-      return origCreateElement.apply(React, args as any);
-    });
-
     mockSearchParams = new URLSearchParams("q=existing&mode=lexical");
     renderToStaticMarkup(<SearchBox initialQuery="existing" />);
-    createElementSpy.mockRestore();
 
+    expect(capturedOnChange).toBeDefined();
     capturedOnChange!({ target: { value: "   " } });
     vi.advanceTimersByTime(250);
 

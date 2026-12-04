@@ -62,7 +62,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
   it("rejects with 401 when there is no authenticated user, before touching any other dependency", async () => {
     access.getSessionUser.mockResolvedValue(null);
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(401);
     expect(rateLimitModule.rateLimit).not.toHaveBeenCalled();
@@ -72,7 +72,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
   it("returns 429 with a stable AI_RATE_LIMITED code when rate limited, and never generates", async () => {
     rateLimitModule.rateLimit.mockResolvedValue({ success: false, remaining: 0 });
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(429);
@@ -81,7 +81,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
   });
 
   it("checks the rate limit using the authenticated user's own id", async () => {
-    await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(rateLimitModule.rateLimit).toHaveBeenCalledWith(expect.stringContaining("user-1"), expect.any(Object));
   });
@@ -89,7 +89,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
   it("returns 404 when the topic doesn't exist", async () => {
     access.getAccessibleTopic.mockResolvedValue(null);
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(404);
     expect(quotaModule.assertWithinAIQuota).not.toHaveBeenCalled();
@@ -99,7 +99,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
   it("returns 403 when the topic exists but the user isn't authorized for it", async () => {
     access.getAccessibleTopic.mockRejectedValue(new access.NotAuthorizedError());
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(403);
     expect(generationModule.generateFlashcardsForTopic).not.toHaveBeenCalled();
@@ -120,7 +120,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
       return { id: "deck-1", title: "x", cards: [] };
     });
 
-    await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(calls).toEqual(["authorize-topic", "quota-check", "generate"]);
   });
@@ -130,7 +130,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
       new quotaModule.AIQuotaExceededError({ usedCredits: 200, limitCredits: 200, plan: { label: "Free" } })
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(429);
@@ -144,7 +144,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
       new generationModule.InsufficientSourceMaterialError("not enough material")
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(409);
@@ -156,7 +156,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
       new generationModule.FlashcardGenerationOutputError("malformed output")
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(502);
@@ -168,13 +168,13 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
       new ServiceNotConfiguredError("AIService", ["GOOGLE_AI_API_KEY"])
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(503);
   });
 
   it("returns 201 with the generated deck on success", async () => {
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(201);
@@ -190,7 +190,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     generationModule.generateFlashcardsForTopic.mockRejectedValue(new AIProviderUnavailableError("Gemini request failed (503): overloaded"));
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(503);
@@ -203,7 +203,7 @@ describe("POST /api/topics/[topicId]/flashcards", () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     generationModule.generateFlashcardsForTopic.mockRejectedValue(new Error("Invalid `prisma.x.create()` invocation: secret detail"));
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(500);
@@ -229,14 +229,14 @@ describe("GET /api/topics/[topicId]/flashcards", () => {
   it("returns 401 when unauthenticated", async () => {
     access.getSessionUser.mockResolvedValue(null);
     const res = await GET(new Request("https://example.test/api/topics/topic-1/flashcards"), {
-      params: { topicId: "topic-1" },
+      params: Promise.resolve({ topicId: "topic-1" }),
     });
     expect(res.status).toBe(401);
   });
 
   it("returns topic decks and stats for an authorized user", async () => {
     const res = await GET(new Request("https://example.test/api/topics/topic-1/flashcards"), {
-      params: { topicId: "topic-1" },
+      params: Promise.resolve({ topicId: "topic-1" }),
     });
     expect(res.status).toBe(200);
     const json = await res.json();

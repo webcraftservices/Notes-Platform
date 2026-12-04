@@ -9,21 +9,22 @@ import { MaterialTranscribeSection } from "@/components/materials/material-trans
 import { MaterialInfoPanel } from "@/components/materials/material-info-panel";
 import { MaterialActionsMenu } from "@/components/materials/material-actions-menu";
 
-export default async function MaterialDetailPage({
-  params,
-  searchParams,
-}: {
-  params: { materialId: string };
-  /**
-   * Deep-link entry points (Phase 5 — AI chat source citation
-   * click-through, see lib/material-link.ts): `page` for a PDF page
-   * number, `t` for an audio/video timestamp in seconds. Both optional —
-   * a normal visit to this page (no query string) behaves exactly as
-   * before. Parsed and validated inline here, matching the existing
-   * `scope`/`q` convention in materials/page.tsx.
-   */
-  searchParams: { page?: string; t?: string };
-}) {
+export default async function MaterialDetailPage(
+  props: {
+    params: Promise<{ materialId: string }>;
+    /**
+     * Deep-link entry points (Phase 5 — AI chat source citation
+     * click-through, see lib/material-link.ts): `page` for a PDF page
+     * number, `t` for an audio/video timestamp in seconds. Both optional —
+     * a normal visit to this page (no query string) behaves exactly as
+     * before. Parsed and validated inline here, matching the existing
+     * `scope`/`q` convention in materials/page.tsx.
+     */
+    searchParams: Promise<{ page?: string; t?: string }>;
+  }
+) {
+  const searchParams = await props.searchParams;
+  const params = await props.params;
   const user = await requireUser();
   const material = await requireMaterial(params.materialId, user.id);
 

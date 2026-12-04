@@ -44,7 +44,7 @@ describe("GET /api/flashcards/[deckId]", () => {
   it("rejects with 401 when there is no authenticated user", async () => {
     access.getSessionUser.mockResolvedValue(null);
 
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(res.status).toBe(401);
     expect(access.getAccessibleFlashcardDeck).not.toHaveBeenCalled();
@@ -53,7 +53,7 @@ describe("GET /api/flashcards/[deckId]", () => {
   it("returns 404 when the deck doesn't exist", async () => {
     access.getAccessibleFlashcardDeck.mockResolvedValue(null);
 
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(res.status).toBe(404);
   });
@@ -61,13 +61,13 @@ describe("GET /api/flashcards/[deckId]", () => {
   it("returns 403 when the deck exists but the user isn't authorized for it", async () => {
     access.getAccessibleFlashcardDeck.mockRejectedValue(new access.NotAuthorizedError());
 
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(res.status).toBe(403);
   });
 
   it("returns the deck and its cards in stable id order for an authorized user", async () => {
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(200);
@@ -76,7 +76,7 @@ describe("GET /api/flashcards/[deckId]", () => {
   });
 
   it("scopes the review include to the authenticated user only, taking just the latest review", async () => {
-    await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
 
     expect(db.flashcard.findMany).toHaveBeenCalledWith({
       where: { deckId: "deck-1" },
@@ -92,7 +92,7 @@ describe("GET /api/flashcards/[deckId]", () => {
   });
 
   it("exposes the current user's own latest review as a singular `review` field, not the raw `reviews` array", async () => {
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
     const json = await res.json();
 
     const cardWithReview = json.deck.cards.find((c: { id: string }) => c.id === "card-1");
@@ -101,7 +101,7 @@ describe("GET /api/flashcards/[deckId]", () => {
   });
 
   it("returns `review: null` for a card the current user has never reviewed", async () => {
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
     const json = await res.json();
 
     const cardWithoutReview = json.deck.cards.find((c: { id: string }) => c.id === "card-2");
@@ -120,14 +120,14 @@ describe("GET /api/flashcards/[deckId]", () => {
     ]);
     access.getSessionUser.mockResolvedValue({ id: "user-2" });
 
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
     const json = await res.json();
 
     expect(json.deck.cards[0].review).toBeNull();
   });
 
   it("includes derived FSRS-4.5 schedule per card and deck-level study stats", async () => {
-    const res = await GET(makeRequest(), { params: { deckId: "deck-1" } });
+    const res = await GET(makeRequest(), { params: Promise.resolve({ deckId: "deck-1" }) });
     const json = await res.json();
 
     expect(json.deck.stats).toMatchObject({
@@ -151,7 +151,7 @@ describe("GET /api/flashcards/[deckId]", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: "Renamed Deck" }),
     });
-    const res = await PATCH(patchReq, { params: { deckId: "deck-1" } });
+    const res = await PATCH(patchReq, { params: Promise.resolve({ deckId: "deck-1" }) });
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.deck.title).toBe("Renamed Deck");
@@ -169,7 +169,7 @@ describe("GET /api/flashcards/[deckId]", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title: "Attempt" }),
       }),
-      { params: { deckId: "deck-1" } }
+      { params: Promise.resolve({ deckId: "deck-1" }) }
     );
     expect(forbiddenRes.status).toBe(403);
   });
@@ -177,7 +177,7 @@ describe("GET /api/flashcards/[deckId]", () => {
   it("supports DELETE for the deck owner", async () => {
     db.flashcardDeck.delete.mockResolvedValue({ id: "deck-1" });
     const delReq = new Request("https://example.test/api/flashcards/deck-1", { method: "DELETE" });
-    const res = await DELETE(delReq, { params: { deckId: "deck-1" } });
+    const res = await DELETE(delReq, { params: Promise.resolve({ deckId: "deck-1" }) });
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json).toEqual({ deleted: true, id: "deck-1" });

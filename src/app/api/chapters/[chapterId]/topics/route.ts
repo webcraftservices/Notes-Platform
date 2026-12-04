@@ -13,7 +13,8 @@ import {
   StructuralLimitExceededError,
 } from "@/lib/billing/structural-limits";
 
-export async function GET(_req: Request, { params }: { params: { chapterId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ chapterId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 
@@ -32,7 +33,8 @@ export async function GET(_req: Request, { params }: { params: { chapterId: stri
   }
 }
 
-export async function POST(req: Request, { params }: { params: { chapterId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ chapterId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

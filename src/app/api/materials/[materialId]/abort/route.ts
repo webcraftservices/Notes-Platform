@@ -9,10 +9,8 @@ import { releaseReservation } from "@/lib/billing/entitlements";
  * Cleans up an interrupted or failed client upload (`status: "UPLOADING"`)
  * so phantom "Uploading" materials do not linger in the user's library.
  */
-export async function POST(
-  _req: Request,
-  { params }: { params: { materialId: string } }
-) {
+export async function POST(_req: Request, props: { params: Promise<{ materialId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

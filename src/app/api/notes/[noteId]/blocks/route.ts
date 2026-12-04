@@ -48,7 +48,8 @@ const SERVER_OWNED_PROVENANCE_KEYS = [
  * `explicit` flag) — not on every keystroke-triggered autosave, which
  * would make the version list useless noise.
  */
-export async function PUT(req: Request, { params }: { params: { noteId: string } }) {
+export async function PUT(req: Request, props: { params: Promise<{ noteId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

@@ -113,7 +113,7 @@ describe("Billing Configuration Validation, Worker Kill-Switches & Route Read Gu
 
     const { GET } = await import("@/app/api/chapters/[chapterId]/topics/route");
     const res = await GET(new Request("https://example.test/api/chapters/chap-1/topics"), {
-      params: { chapterId: "chap-1" },
+      params: Promise.resolve({ chapterId: "chap-1" }),
     });
     expect(res.status).toBe(200);
     const data = await res.json();

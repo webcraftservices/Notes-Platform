@@ -15,7 +15,8 @@ import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
  * the material itself (a Topic's Note), so there's no single natural
  * parent resource to attach status to.
  */
-export async function GET(_req: Request, { params }: { params: { jobId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ jobId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

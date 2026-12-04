@@ -10,7 +10,8 @@ import { UNAUTHORIZED, NOT_FOUND, FORBIDDEN } from "@/lib/api-response";
  * 404 `getAccessibleGroup` already gives every other group route, so
  * group existence isn't leaked to outsiders.
  */
-export async function GET(_req: Request, { params }: { params: { groupId: string } }) {
+export async function GET(_req: Request, props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

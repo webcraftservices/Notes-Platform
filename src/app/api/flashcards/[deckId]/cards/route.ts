@@ -16,7 +16,8 @@ import { NOT_FOUND, FORBIDDEN, UNAUTHORIZED, zodError } from "@/lib/api-response
  * Phase 13 — Add a new card to an accessible flashcard deck.
  * Requires deck ownership or group ADMIN+ role when the deck belongs to a group.
  */
-export async function POST(req: Request, { params }: { params: { deckId: string } }) {
+export async function POST(req: Request, props: { params: Promise<{ deckId: string }> }) {
+  const params = await props.params;
   const user = await getSessionUser();
   if (!user) return UNAUTHORIZED();
 

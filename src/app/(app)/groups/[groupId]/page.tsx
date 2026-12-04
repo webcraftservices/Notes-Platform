@@ -7,7 +7,8 @@ import { Breadcrumbs } from "@/components/shell/breadcrumbs";
 import { GroupActionsMenu } from "@/components/groups/group-actions-menu";
 import { GroupTabs } from "@/components/groups/group-tabs";
 
-export default async function GroupDetailPage({ params }: { params: { groupId: string } }) {
+export default async function GroupDetailPage(props: { params: Promise<{ groupId: string }> }) {
+  const params = await props.params;
   const user = await requireUser();
   // requireGroup() calls Next's notFound() for both "doesn't exist" and
   // "exists but I'm not a member" — same deliberately-indistinguishable

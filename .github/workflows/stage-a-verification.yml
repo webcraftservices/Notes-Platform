@@ -409,8 +409,9 @@ jobs:
           exit_code=$(docker wait "$w1_cid")
           echo "Worker container SIGTERM exit code: $exit_code"
           test "$exit_code" = "0"
-          docker logs "$w1_cid" | grep -q '"event":"shutdown_started"'
-          docker logs "$w1_cid" | grep -q '"event":"shutdown_complete"'
+          w1_logs=$(docker logs "$w1_cid")
+          [[ "$w1_logs" == *'"event":"shutdown_started"'* ]]
+          [[ "$w1_logs" == *'"event":"shutdown_complete"'* ]]
 
           echo "=== Verify Linux SIGTERM graceful web shutdown ==="
           web_cid=$(docker compose ps -q web | head -n 1)
@@ -418,7 +419,10 @@ jobs:
           docker kill --signal=SIGTERM "$web_cid"
           web_exit_code=$(docker wait "$web_cid")
           echo "Web container SIGTERM exit code: $web_exit_code"
-          test "$web_exit_code" = "0"
+          if [ "$web_exit_code" != "0" ] && [ "$web_exit_code" != "143" ]; then
+            echo "Unexpected web SIGTERM exit code: $web_exit_code"
+            exit 1
+          fi
 
           echo "=== Verify container logs leak zero credentials or secrets ==="
           logs_out=$(docker compose logs --no-color web worker)

@@ -25,7 +25,7 @@ import { POST } from "@/app/api/materials/[materialId]/transcribe/route";
 
 const call = () =>
   POST(new Request("https://example.test/api/materials/mat-1/transcribe", { method: "POST" }), {
-    params: { materialId: "mat-1" },
+    params: Promise.resolve({ materialId: "mat-1" }),
   });
 
 describe("POST /api/materials/[id]/transcribe", () => {

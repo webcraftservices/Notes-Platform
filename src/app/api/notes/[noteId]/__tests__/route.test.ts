@@ -52,7 +52,7 @@ describe("PATCH & DELETE /api/notes/[noteId]", () => {
       body: JSON.stringify({ title: "Renamed Note Title" }),
     });
 
-    const res = await PATCH(req, { params: { noteId: "note-1" } });
+    const res = await PATCH(req, { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(200);
 
     const expectedPlainText = "Renamed Note Title\n\nKey Concept\nBody content here.";
@@ -75,7 +75,7 @@ describe("PATCH & DELETE /api/notes/[noteId]", () => {
       method: "DELETE",
     });
 
-    const res = await DELETE(req, { params: { noteId: "note-1" } });
+    const res = await DELETE(req, { params: Promise.resolve({ noteId: "note-1" }) });
     expect(res.status).toBe(200);
 
     expect(db.note.update).toHaveBeenCalledWith({

@@ -273,7 +273,7 @@ describe("Phase 1 release-candidate regressions", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: "Explain eigenvectors" }),
       }),
-      { params: { conversationId: "conv-1" } }
+      { params: Promise.resolve({ conversationId: "conv-1" }) }
     );
 
     expect(res.status).toBe(500);

@@ -15,7 +15,8 @@ import { toPublicQuiz } from "@/lib/quiz-serialization";
  * /api/quizzes/[quizId]`) so `correctAnswer`/`explanation`/`sources`
  * never even reach this page's HTML before an attempt is submitted.
  */
-export default async function QuizPage({ params }: { params: { quizId: string } }) {
+export default async function QuizPage(props: { params: Promise<{ quizId: string }> }) {
+  const params = await props.params;
   const user = await requireUser();
   const quiz = await requireQuiz(params.quizId, user.id);
 

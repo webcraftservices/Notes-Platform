@@ -67,7 +67,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
   it("rejects with 401 when there is no authenticated user, before touching any other dependency", async () => {
     access.getSessionUser.mockResolvedValue(null);
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(401);
     expect(rateLimitModule.rateLimit).not.toHaveBeenCalled();
@@ -77,7 +77,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
   it("returns 429 with a stable AI_RATE_LIMITED code when rate limited, and never generates", async () => {
     rateLimitModule.rateLimit.mockResolvedValue({ success: false, remaining: 0 });
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(429);
@@ -88,7 +88,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
   it("returns 404 when the topic doesn't exist", async () => {
     access.getAccessibleTopic.mockResolvedValue(null);
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(404);
     expect(quotaModule.assertWithinAIQuota).not.toHaveBeenCalled();
@@ -98,7 +98,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
   it("returns 403 when the topic exists but the user isn't authorized for it", async () => {
     access.getAccessibleTopic.mockRejectedValue(new access.NotAuthorizedError());
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(403);
     expect(generationModule.generateQuizForTopic).not.toHaveBeenCalled();
@@ -119,7 +119,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
       return { id: "quiz-1", title: "x", quizType: "MIXED", createdAt: new Date(), questions: [] };
     });
 
-    await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(calls).toEqual(["authorize-topic", "quota-check", "generate"]);
   });
@@ -129,7 +129,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
       new quotaModule.AIQuotaExceededError({ usedCredits: 200, limitCredits: 200, plan: { label: "Free" } })
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(429);
@@ -142,7 +142,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
       new generationModule.InsufficientSourceMaterialError("not enough material")
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(409);
@@ -154,7 +154,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
       new generationModule.QuizGenerationOutputError("malformed output")
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(502);
@@ -166,13 +166,13 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
       new ServiceNotConfiguredError("AIService", ["GOOGLE_AI_API_KEY"])
     );
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
 
     expect(res.status).toBe(503);
   });
 
   it("returns 201 with the generated quiz, and never leaks correctAnswer for any question", async () => {
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(201);
@@ -190,7 +190,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     generationModule.generateQuizForTopic.mockRejectedValue(new AIProviderUnavailableError("Gemini request failed (503): overloaded"));
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(503);
@@ -203,7 +203,7 @@ describe("POST /api/topics/[topicId]/quizzes", () => {
     const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     generationModule.generateQuizForTopic.mockRejectedValue(new Error("Invalid `prisma.x.create()` invocation: secret detail"));
 
-    const res = await POST(makeRequest(), { params: { topicId: "topic-1" } });
+    const res = await POST(makeRequest(), { params: Promise.resolve({ topicId: "topic-1" }) });
     const json = await res.json();
 
     expect(res.status).toBe(500);
@@ -247,14 +247,14 @@ describe("GET /api/topics/[topicId]/quizzes", () => {
   it("returns 401 when unauthenticated", async () => {
     access.getSessionUser.mockResolvedValue(null);
     const res = await GET(new Request("https://example.test/api/topics/topic-1/quizzes"), {
-      params: { topicId: "topic-1" },
+      params: Promise.resolve({ topicId: "topic-1" }),
     });
     expect(res.status).toBe(401);
   });
 
   it("returns topic quiz summaries with questionCount, attemptCount, bestScore, and latestScore", async () => {
     const res = await GET(new Request("https://example.test/api/topics/topic-1/quizzes"), {
-      params: { topicId: "topic-1" },
+      params: Promise.resolve({ topicId: "topic-1" }),
     });
     expect(res.status).toBe(200);
     const json = await res.json();
