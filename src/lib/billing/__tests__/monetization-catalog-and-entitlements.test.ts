@@ -484,93 +484,123 @@ describe("Monetization Product Catalog, Entitlements, Priorities & Concurrency",
 
   describe("14.3 & 14.4 Mandatory Consumption Priority, Stacking, Expiry & Preservation", () => {
     it("Example A & B: consumes soonest-expiring Exam Pack first, preserves Subscription, and expires only the Sprint", async () => {
-      const db = stateful.current!.db;
-      const userId = "user-exam";
-      const t0 = new Date("2026-12-01T10:00:00.000Z");
+      vi.useFakeTimers();
+      try {
+        const db = stateful.current!.db;
+        const userId = "user-exam";
+        const t0 = new Date("2026-12-01T10:00:00.000Z");
+        vi.setSystemTime(t0);
 
-      // Seed Plus subscription
-      await db.subscription.create({
-        data: {
-          userId,
-          plan: "PLUS",
-          status: "ACTIVE",
-          billingInterval: "month",
-          currentPeriodStart: t0,
-          currentPeriodEnd: new Date("2027-01-01T10:00:00.000Z"),
-        },
-      });
-
-      const poPrep = await db.purchaseOrder.create({
-        data: {
-          userId,
-          productId: "exam_prep_7d",
-          catalogVersion: CATALOG_VERSION,
-          productKind: "EXAM_PACK",
-          amountPaise: 14900,
-          status: "PAYMENT_VERIFIED",
-          productSnapshot: PRODUCT_CATALOG.exam_prep_7d,
-        },
-      });
-      const poSprint = await db.purchaseOrder.create({
-        data: {
-          userId,
-          productId: "exam_sprint_3d",
-          catalogVersion: CATALOG_VERSION,
-          productKind: "EXAM_PACK",
-          amountPaise: 7900,
-          status: "PAYMENT_VERIFIED",
-          productSnapshot: PRODUCT_CATALOG.exam_sprint_3d,
-        },
-      });
-
-      await db.$transaction(async (tx: any) => {
-        await grantOneTimePurchaseEntitlementsTx(tx, {
-          userId,
-          purchaseOrderId: poPrep.id,
-          productId: "exam_prep_7d",
-          activatedAt: t0,
+        // Seed Plus subscription
+        await db.subscription.create({
+          data: {
+            userId,
+            plan: "PLUS",
+            status: "ACTIVE",
+            billingInterval: "month",
+            currentPeriodStart: t0,
+            currentPeriodEnd: new Date("2027-01-01T10:00:00.000Z"),
+          },
         });
-        await grantOneTimePurchaseEntitlementsTx(tx, {
-          userId,
-          purchaseOrderId: poSprint.id,
-          productId: "exam_sprint_3d",
-          activatedAt: t0,
-        });
-      });
 
-      // Plus (30) + Prep (20) + Sprint (10) = 60 quizzes in 3 independent buckets!
-      const snapBefore = await getUserEntitlementSnapshot(userId, t0);
-      expect(snapBefore.resources.AI_QUIZ.totalAvailable).toBe(60);
-      expect(snapBefore.resources.AI_QUIZ.buckets).toHaveLength(3);
-      // Transcription must NOT be increased by exam packs (Plus 600 min only)
-      expect(snapBefore.resources.TRANSCRIPTION_SECONDS.totalAvailable).toBe(600 * 60);
-      // Plus limits stay Plus (not upgraded to Pro!)
-      expect(getPlanLimits(snapBefore.canonicalPlan).storageBytes).toBe(5 * GB);
-
-      // Consume 12 quizzes -> must drain all 10 from Sprint (expires soonest) + 2 from Prep, leaving Plus untouched (30)!
-      for (let i = 0; i < 12; i++) {
-        const res = await reserveQuota({
-          userId,
-          resourceType: "AI_QUIZ",
-          quantity: 1,
-          operationId: `quiz-op-${i}`,
+        const poPrep = await db.purchaseOrder.create({
+          data: {
+            userId,
+            productId: "exam_prep_7d",
+            catalogVersion: CATALOG_VERSION,
+            productKind: "EXAM_PACK",
+            amountPaise: 14900,
+            status: "PAYMENT_VERIFIED",
+            productSnapshot: PRODUCT_CATALOG.exam_prep_7d,
+          },
         });
-        await finalizeReservation({ reservationId: res.id });
+        const poSprint = await db.purchaseOrder.create({
+          data: {
+            userId,
+            productId: "exam_sprint_3d",
+            catalogVersion: CATALOG_VERSION,
+            productKind: "EXAM_PACK",
+            amountPaise: 7900,
+            status: "PAYMENT_VERIFIED",
+            productSnapshot: PRODUCT_CATALOG.exam_sprint_3d,
+          },
+        });
+
+        await db.$transaction(async (tx: any) => {
+          await grantOneTimePurchaseEntitlementsTx(tx, {
+            userId,
+            purchaseOrderId: poPrep.id,
+            productId: "exam_prep_7d",
+            activatedAt: t0,
+          });
+          await grantOneTimePurchaseEntitlementsTx(tx, {
+            userId,
+            purchaseOrderId: poSprint.id,
+            productId: "exam_sprint_3d",
+            activatedAt: t0,
+          });
+        });
+
+        // Plus (30) + Prep (20) + Sprint (10) = 60 quizzes in 3 independent buckets!
+        const snapBefore = await getUserEntitlementSnapshot(userId, t0);
+        expect(snapBefore.resources.AI_QUIZ.totalAvailable).toBe(60);
+        expect(snapBefore.resources.AI_QUIZ.buckets).toHaveLength(3);
+        // Transcription must NOT be increased by exam packs (Plus 600 min only)
+        expect(snapBefore.resources.TRANSCRIPTION_SECONDS.totalAvailable).toBe(600 * 60);
+        // Plus limits stay Plus (not upgraded to Pro!)
+        expect(getPlanLimits(snapBefore.canonicalPlan).storageBytes).toBe(5 * GB);
+
+        // Consume 12 quizzes -> must drain all 10 from Sprint (expires soonest) + 2 from Prep, leaving Plus untouched (30)!
+        for (let i = 0; i < 12; i++) {
+          const res = await reserveQuota({
+            userId,
+            resourceType: "AI_QUIZ",
+            quantity: 1,
+            operationId: `quiz-op-${i}`,
+          });
+          await finalizeReservation({ reservationId: res.id });
+        }
+
+        const snapAfter = await getUserEntitlementSnapshot(userId, t0);
+        expect(snapAfter.resources.AI_QUIZ.subscriptionRemaining).toBe(30);
+        expect(snapAfter.resources.AI_QUIZ.purchasedRemaining).toBe(18); // 20 - 2
+
+        // Advance past Sprint 3-day expiry (Day 4 after grant: 2026-12-05) to verify:
+        // 1. Sprint expires cleanly and is no longer available
+        // 2. Prep is preserved with 18 remaining units (7-day duration has 3 days left)
+        // 3. Plus subscription is preserved with 30 remaining units
+        const tSprintExpired = new Date("2026-12-05T10:00:00.000Z");
+        vi.setSystemTime(tSprintExpired);
+        const snapSprintExpired = await getUserEntitlementSnapshot(userId, tSprintExpired);
+        expect(snapSprintExpired.resources.AI_QUIZ.subscriptionRemaining).toBe(30);
+        expect(snapSprintExpired.resources.AI_QUIZ.purchasedRemaining).toBe(18); // 18 from Prep preserved!
+        expect(snapSprintExpired.resources.AI_QUIZ.totalAvailable).toBe(48); // 30 + 18
+
+        // Advance past Prep 7-day expiry (Day 9 after grant: 2026-12-10) to verify:
+        // 1. Both exam packs are now expired
+        // 2. Plus subscription remains completely intact with 30 units
+        const tAllExpired = new Date("2026-12-10T10:00:00.000Z");
+        vi.setSystemTime(tAllExpired);
+        const snapAllExpired = await getUserEntitlementSnapshot(userId, tAllExpired);
+        expect(snapAllExpired.resources.AI_QUIZ.subscriptionRemaining).toBe(30);
+        expect(snapAllExpired.resources.AI_QUIZ.purchasedRemaining).toBe(0);
+        expect(snapAllExpired.resources.AI_QUIZ.totalAvailable).toBe(30);
+
+        // Ledger balances perfectly
+        const rec = await reconcileUserLedger(userId);
+        expect(rec.balanced).toBe(true);
+      } finally {
+        vi.useRealTimers();
       }
-
-      const snapAfter = await getUserEntitlementSnapshot(userId);
-      expect(snapAfter.resources.AI_QUIZ.subscriptionRemaining).toBe(30);
-      expect(snapAfter.resources.AI_QUIZ.purchasedRemaining).toBe(18); // 20 - 2
-
-      // Ledger balances perfectly
-      const rec = await reconcileUserLedger(userId);
-      expect(rec.balanced).toBe(true);
     });
 
     it("Example C & D: consumes Transcription Packs FIFO before Subscription, and preserves them on Subscription expiration", async () => {
-      const db = stateful.current!.db;
-      const userId = "user-transcribe";
-      const t0 = new Date("2026-12-01T00:00:00.000Z");
+      vi.useFakeTimers();
+      try {
+        const db = stateful.current!.db;
+        const userId = "user-transcribe";
+        const t0 = new Date("2026-12-01T00:00:00.000Z");
+        vi.setSystemTime(t0);
 
       await db.subscription.create({
         data: {
@@ -670,13 +700,15 @@ describe("Monetization Product Catalog, Entitlements, Priorities & Concurrency",
         });
       });
 
-      const afterExpirySnap = await getUserEntitlementSnapshot(
-        userId,
-        new Date("2027-02-01T00:00:00.000Z")
-      );
-      expect(afterExpirySnap.canonicalPlan).toBe("FREE");
-      expect(afterExpirySnap.resources.TRANSCRIPTION_SECONDS.purchasedRemaining).toBe(3 * 3600); // Preserved!
-      expect(afterExpirySnap.resources.TRANSCRIPTION_SECONDS.subscriptionRemaining).toBe(180 * 60); // Free 3h!
+        const tExpiry = new Date("2027-02-01T00:00:00.000Z");
+        vi.setSystemTime(tExpiry);
+        const afterExpirySnap = await getUserEntitlementSnapshot(userId, tExpiry);
+        expect(afterExpirySnap.canonicalPlan).toBe("FREE");
+        expect(afterExpirySnap.resources.TRANSCRIPTION_SECONDS.purchasedRemaining).toBe(3 * 3600); // Preserved!
+        expect(afterExpirySnap.resources.TRANSCRIPTION_SECONDS.subscriptionRemaining).toBe(180 * 60); // Free 3h!
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
